@@ -5022,8 +5022,34 @@ static void display_task(void *arg)
      * leave navigation to the user. */
     bool auto_jumped = false;
 
+#if CONFIG_PTP_DISPLAY_CYCLE_S > 0
+    /* Auto-cycle: advance every CONFIG_PTP_DISPLAY_CYCLE_S seconds. A screen
+     * change from elsewhere (button, auto-jump) restarts the interval. */
+    int64_t cycle_last_ms = esp_timer_get_time() / 1000;
+    uint8_t cycle_last_screen = atomic_load(&g_display_screen);
+#endif
+
     while (1)
     {
+#if CONFIG_PTP_DISPLAY_CYCLE_S > 0
+        {
+            int64_t now_ms = esp_timer_get_time() / 1000;
+            uint8_t cur = atomic_load(&g_display_screen);
+            if (cur != cycle_last_screen)
+            {
+                cycle_last_screen = cur;
+                cycle_last_ms = now_ms;
+            }
+            else if (now_ms - cycle_last_ms >= CONFIG_PTP_DISPLAY_CYCLE_S * 1000LL)
+            {
+                cur = (cur + 1) % DISPLAY_NUM_SCREENS;
+                atomic_store(&g_display_screen, cur);
+                cycle_last_screen = cur;
+                cycle_last_ms = now_ms;
+            }
+        }
+#endif
+
         if (!auto_jumped && g_timing_error_step != NULL)
         {
             atomic_store(&g_display_screen, 4);

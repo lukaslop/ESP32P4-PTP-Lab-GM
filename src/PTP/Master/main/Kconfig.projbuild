@@ -17,6 +17,16 @@ menu "PTP Grandmaster Configuration"
         config PTP_DISPLAY_SSD1315
             bool "SSD1315 (newer 0.96\" modules)"
     endchoice
+
+    config PTP_DISPLAY_CYCLE_S
+        int "Automatically cycle display screens every N seconds (0 = off)"
+        depends on PTP_DISPLAY_ENABLE
+        range 0 3600
+        default 5
+        help
+            Advance to the next OLED screen every N seconds. A button press
+            still switches screens immediately and restarts the interval.
+            0 disables cycling (screens only change on button press).
 endmenu
 
 menu "Example Configuration"
