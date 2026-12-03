@@ -1044,7 +1044,7 @@ static httpd_handle_t web_server_start(void)
     config.server_port      = 80;
     config.ctrl_port        = 32768;        /* default; explicit for clarity */
     config.max_open_sockets = 8;            /* page polls 5 endpoints in parallel; needs CONFIG_LWIP_MAX_SOCKETS >= 11 (+1 NTP) */
-    config.max_uri_handlers = 12;           /* /, status, OTA x3, bmca x2, reboot, sats, clients, offsets (11 used) */
+    config.max_uri_handlers = 14;           /* /, status, OTA x3, bmca x2, reboot, sats, clients, offsets, metrics (12 used) */
     config.stack_size       = 8192;         /* OTA needs slightly more stack */
     config.lru_purge_enable = true;
     config.recv_wait_timeout = 30;          /* OTA: large uploads can pause */
@@ -1145,6 +1145,14 @@ static httpd_handle_t web_server_start(void)
     };
     httpd_register_uri_handler(server, &uri_offsets);
 
+    static const httpd_uri_t uri_metrics = {
+        .uri      = "/metrics",
+        .method   = HTTP_GET,
+        .handler  = metrics_handler,
+        .user_ctx = NULL,
+    };
+    httpd_register_uri_handler(server, &uri_metrics);
+
     ESP_LOGI(WEB_TAG, "HTTP server ready -- open http://<device-ip>/ in a browser");
     ESP_LOGI(WEB_TAG, "  GET  /            -> status page");
     ESP_LOGI(WEB_TAG, "  POST /api/reboot  -> restart (OTA credentials)");
@@ -1153,6 +1161,7 @@ static httpd_handle_t web_server_start(void)
     ESP_LOGI(WEB_TAG, "  GET  /api/sats    -> satellites in view (GSV/GSA)");
     ESP_LOGI(WEB_TAG, "  GET  /api/clients -> PTP and NTP clients");
     ESP_LOGI(WEB_TAG, "  GET  /api/offsets -> servo offset history (5 min, 1 Hz)");
+    ESP_LOGI(WEB_TAG, "  GET  /metrics     -> Prometheus metrics");
     ESP_LOGI(WEB_TAG, "  POST /api/bmca/priority -> set priority1/priority2 (OTA auth)");
     ESP_LOGI(WEB_TAG, "  GET  /ota         -> OTA upload page");
     ESP_LOGI(WEB_TAG, "  GET  /api/ota/info-> OTA partition info JSON");

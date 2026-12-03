@@ -6333,6 +6333,7 @@ static void offset_hist_start(void)
 }
 
 #include "ntp_server.h"
+#include "metrics.h"
 #include "web_server.h"
 
 void app_main(void)

@@ -69,5 +69,16 @@ PHY address 1, 50 MHz RMII clock in on GPIO50.
 - Web page: satellites (`/api/sats`), PTP/NTP clients (`/api/clients`),
   5-minute offset graph (`/api/offsets`), Operations card (lock history,
   PTP traffic, NTP, GNSS DOP). FreeRTOS task/health diagnostics were removed.
+- Prometheus metrics at `GET /metrics` (`main/metrics.h`, prefix `ptpgm_`):
+  servo/offset (incl. 5-minute rms/min/max), lock history, PPS capture, GNSS
+  fix/DOP/per-satellite C/N0, PTP traffic and clients, NTP, heap, chip
+  temperature, reset reason. Example scrape config:
+
+  ```yaml
+  - job_name: ptp-grandmaster
+    scrape_interval: 15s
+    static_configs:
+      - targets: ['<device-ip>:80']
+  ```
 - The page source is `main/index.html`; after editing it run
   `python3 tools/gen_status_page.py` to regenerate `main/status_page.h`.
