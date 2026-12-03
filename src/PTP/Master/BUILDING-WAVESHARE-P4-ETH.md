@@ -26,6 +26,8 @@ idf.py -p /dev/cu.usbmodem5C940406941 flash monitor
   Turn on once the display is attached.
 - **OLED controller**: SH1106 (default, as in the original project), SSD1306
   or SSD1315. The local `sdkconfig` currently has the display enabled with SSD1315.
+- `CONFIG_PTP_DISPLAY_CYCLE_S` (default 5): advance to the next screen every N
+  seconds (0 = only on button press). The board has no button wired by default.
 
 Other settings are `#define`s near the top of `main/main.c` (e.g. `PTP_DOMAIN`).
 
