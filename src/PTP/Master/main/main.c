@@ -702,7 +702,18 @@ static inline esp_err_t phc_ioctl(phc_cmd_t cmd, void *arg)
              * default of binary rollover. */
             eth_mac_ptp_config_t cfg = ETH_MAC_ESP_PTP_DEFAULT_CONFIG();
             cfg.roll_type = ETH_PTP_DIGITAL_ROLLOVER;
-            return esp_eth_mac_ptp_enable(g_eth_mac, &cfg);
+            esp_err_t err = esp_eth_mac_ptp_enable(g_eth_mac, &cfg);
+#if CONFIG_PTP_G8275_2_ENABLE
+            /* G.8275.2 port: also timestamp PTP over IPv4/UDP (see g8275_2.h).
+             * The PTP enable resets the timestamp control register, so this
+             * has to follow every enable. */
+            if (err == ESP_OK)
+            {
+                EMAC_PTP.timestamp_ctrl.en_proc_ptp_ipv4_udp = 1;
+                EMAC_PTP.timestamp_ctrl.en_ts4all = 1; /* unicast UDP PTP is not always classified */
+            }
+#endif
+            return err;
         }
         return esp_eth_mac_ptp_disable(g_eth_mac);
     case PHC_CMD_SET_TIME:
@@ -6333,6 +6344,7 @@ static void offset_hist_start(void)
 }
 
 #include "ntp_server.h"
+#include "g8275_2.h"
 #include "metrics.h"
 #include "web_server.h"
 
@@ -6545,6 +6557,9 @@ void app_main(void)
 
     /* NTP server (UDP 123), below every timing task — see ntp_server.h */
     ntp_server_start();
+
+    /* G.8275.2 unicast PTP over UDP/IPv4 (no-op if disabled in Kconfig) */
+    g8275_2_start();
 
     /* 1 Hz offset history for the web graph */
     offset_hist_start();

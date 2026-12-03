@@ -343,6 +343,23 @@ static esp_err_t metrics_handler(httpd_req_t *req)
         }
     }
 
+#if CONFIG_PTP_G8275_2_ENABLE
+    /* ── G.8275.2 (PTP over UDP, unicast) ── */
+    mw_g(w, "ptpgm_g8275_2_up", "gauge", "G.8275.2 UDP port is listening.", g2_running ? 1 : 0);
+    mw_g(w, "ptpgm_g8275_2_clients_active", "gauge", "G.8275.2 clients with an active grant.", g2_active_clients());
+    mw_g(w, "ptpgm_g8275_2_signaling_received_total", "counter", "Signaling messages received.", g2_signaling_rx);
+    mw_g(w, "ptpgm_g8275_2_grants_total", "counter", "Unicast transmission requests granted.", g2_grants);
+    mw_g(w, "ptpgm_g8275_2_denials_total", "counter", "Unicast transmission requests denied.", g2_denials);
+    mw_g(w, "ptpgm_g8275_2_cancels_total", "counter", "Unicast transmission cancellations.", g2_cancels);
+    mw_g(w, "ptpgm_g8275_2_sync_sent_total", "counter", "Unicast Sync (+Follow_Up) sent.", g2_sync_tx);
+    mw_g(w, "ptpgm_g8275_2_announce_sent_total", "counter", "Unicast Announce sent.", g2_ann_tx);
+    mw_g(w, "ptpgm_g8275_2_delay_req_received_total", "counter", "Unicast Delay_Req received.", g2_dreq_rx);
+    mw_g(w, "ptpgm_g8275_2_delay_resp_sent_total", "counter", "Unicast Delay_Resp sent.", g2_dresp_tx);
+    mw_g(w, "ptpgm_g8275_2_delay_req_without_timestamp_total", "counter", "Delay_Req without a hardware RX timestamp (not answered).", g2_dreq_no_ts);
+    mw_g(w, "ptpgm_g8275_2_tx_no_mac_total", "counter", "Messages not sent: next-hop MAC unknown.", g2_tx_no_mac);
+    mw_g(w, "ptpgm_g8275_2_tx_errors_total", "counter", "Messages the EMAC did not accept.", g2_tx_errors);
+#endif
+
     /* ── NTP ── */
     mw_g(w, "ptpgm_ntp_up", "gauge", "NTP server socket is listening.", g_ntp_running ? 1 : 0);
     mw_g(w, "ptpgm_ntp_requests_total", "counter", "NTP requests answered.", g_ntp_requests);

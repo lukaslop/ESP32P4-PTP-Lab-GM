@@ -17,3 +17,8 @@ idf_component_register(
         # local components
         mac_hostname
 )
+if(CONFIG_PTP_G8275_2_ENABLE)
+    # g8275_2.h records hardware RX timestamps of UDP PTP frames on their way
+    # from the EMAC to lwIP by wrapping the L2TAP RX filter hook.
+    target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=esp_vfs_l2tap_eth_filter_frame")
+endif()

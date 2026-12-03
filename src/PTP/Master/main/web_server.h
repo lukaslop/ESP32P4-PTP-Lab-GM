@@ -613,6 +613,18 @@ static esp_err_t status_handler(httpd_req_t *req)
                          utc_ms, tvalid ? "true" : "false");
     }
 
+#if CONFIG_PTP_G8275_2_ENABLE
+    off = web_append(buf, BUF_SZ, off,
+        "\"g8275_2\":{\"running\":%s,\"domain\":%d,\"clients_active\":%d,\"signaling_rx\":%" PRIu32
+        ",\"grants\":%" PRIu32 ",\"denials\":%" PRIu32 ",\"cancels\":%" PRIu32 ",\"sync_tx\":%" PRIu32
+        ",\"announce_tx\":%" PRIu32 ",\"delay_req_rx\":%" PRIu32 ",\"delay_resp_tx\":%" PRIu32
+        ",\"delay_req_no_ts\":%" PRIu32 ",\"tx_no_mac\":%" PRIu32 ",\"tx_errors\":%" PRIu32
+        ",\"hook_dreq\":%" PRIu32 ",\"hook_dreq_ts\":%" PRIu32 "},",
+        g2_running ? "true" : "false", G2_DOMAIN, g2_active_clients(), g2_signaling_rx, g2_grants, g2_denials,
+        g2_cancels, g2_sync_tx, g2_ann_tx, g2_dreq_rx, g2_dresp_tx, g2_dreq_no_ts, g2_tx_no_mac, g2_tx_errors,
+        g2_rx_dreq_frames, g2_rx_dreq_ts);
+#endif
+
     off = web_append(buf, BUF_SZ, off,
         "\"ntp\":{\"running\":%s,\"requests\":%" PRIu32 ",\"unsync_replies\":%" PRIu32
         ",\"dropped\":%" PRIu32 ",\"clients_active\":%d},",
@@ -752,7 +764,7 @@ static esp_err_t clients_handler(httpd_req_t *req)
     memcpy(ntp, g_ntp_clients, sizeof(ntp));
     portEXIT_CRITICAL(&g_ntp_lock);
 
-    const size_t BUF_SZ = 128 + SLAVE_TRACK_MAX * 96 + NTP_CLIENT_TRACK_MAX * 72;
+    const size_t BUF_SZ = 128 + SLAVE_TRACK_MAX * 96 + NTP_CLIENT_TRACK_MAX * 72 + 8 * 320;
     char *buf = (char *)malloc(BUF_SZ);
     if (!buf)
     {
@@ -775,6 +787,41 @@ static esp_err_t clients_handler(httpd_req_t *req)
             (long long)((now_ms - s->first_seen_ms) / 1000), (long long)((now_ms - s->last_seen_ms) / 1000));
         first = false;
     }
+#if CONFIG_PTP_G8275_2_ENABLE
+    off = web_append(buf, BUF_SZ, off, "],\"unicast\":[");
+    {
+        g2_client_t uc[G2_MAX_CLIENTS];
+        portENTER_CRITICAL(&g2_lock);
+        memcpy(uc, g2_clients, sizeof(uc));
+        portEXIT_CRITICAL(&g2_lock);
+        bool f2 = true;
+        for (int i = 0; i < G2_MAX_CLIENTS; i++)
+        {
+            const g2_client_t *c = &uc[i];
+            if (!c->ip)
+                continue;
+            const uint8_t *b = (const uint8_t *)&c->ip;
+            off = web_append(buf, BUF_SZ, off,
+                "%s{\"ip\":\"%u.%u.%u.%u\",\"id\":\"%02x%02x%02x%02x%02x%02x%02x%02x\",\"grants\":[",
+                f2 ? "" : ",", b[0], b[1], b[2], b[3], c->port_id[0], c->port_id[1], c->port_id[2],
+                c->port_id[3], c->port_id[4], c->port_id[5], c->port_id[6], c->port_id[7]);
+            for (int g = 0; g < G2_NGRANT; g++)
+            {
+                bool act = c->g[g].active && c->g[g].expire_ms > now_ms;
+                if (act)
+                    off = web_append(buf, BUF_SZ, off, "%s{\"log\":%d,\"left_s\":%lld}", g ? "," : "",
+                                     (int)c->g[g].log, (long long)((c->g[g].expire_ms - now_ms) / 1000));
+                else
+                    off = web_append(buf, BUF_SZ, off, "%snull", g ? "," : "");
+            }
+            off = web_append(buf, BUF_SZ, off,
+                "],\"sync_tx\":%" PRIu32 ",\"ann_tx\":%" PRIu32 ",\"dreq_rx\":%" PRIu32 ",\"dresp_tx\":%" PRIu32
+                ",\"last_s\":%lld}", c->sync_tx, c->ann_tx, c->dreq_rx, c->dresp_tx,
+                (long long)((now_ms - c->last_rx_ms) / 1000));
+            f2 = false;
+        }
+    }
+#endif
     off = web_append(buf, BUF_SZ, off, "],\"ntp\":[");
     first = true;
     for (int i = 0; i < NTP_CLIENT_TRACK_MAX; i++)

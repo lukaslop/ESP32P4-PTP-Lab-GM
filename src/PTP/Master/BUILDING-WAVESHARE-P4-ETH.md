@@ -69,6 +69,12 @@ PHY address 1, 50 MHz RMII clock in on GPIO50.
 - Web page: satellites (`/api/sats`), PTP/NTP clients (`/api/clients`),
   5-minute offset graph (`/api/offsets`), Operations card (lock history,
   PTP traffic, NTP, GNSS DOP). FreeRTOS task/health diagnostics were removed.
+- ITU-T G.8275.2 master port (`main/g8275_2.h`, `CONFIG_PTP_G8275_2_ENABLE`,
+  domain `CONFIG_PTP_G8275_2_DOMAIN`, default 44): PTP over UDP/IPv4 with
+  unicast negotiation, alongside the Layer-2 port. Clients point at the
+  device's IP; up to 8 clients, Sync/Delay up to 16/s, Announce up to 8/s,
+  grants up to 300 s. Hardware timestamps via a raw L2TAP TX socket and a
+  link-time wrap of `esp_vfs_l2tap_eth_filter_frame` (RX).
 - Prometheus metrics at `GET /metrics` (`main/metrics.h`, prefix `ptpgm_`):
   servo/offset (incl. 5-minute rms/min/max), lock history, PPS capture, GNSS
   fix/DOP/per-satellite C/N0, PTP traffic and clients, NTP, heap, chip

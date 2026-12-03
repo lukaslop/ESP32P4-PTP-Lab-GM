@@ -18,6 +18,24 @@ menu "PTP Grandmaster Configuration"
             bool "SSD1315 (newer 0.96\" modules)"
     endchoice
 
+    config PTP_G8275_2_ENABLE
+        bool "Serve ITU-T G.8275.2 (PTP over UDP/IPv4, unicast negotiation)"
+        default y
+        help
+            In addition to the Layer-2 default-profile port, run a G.8275.2
+            master port on UDP 319/320. Clients request unicast Announce,
+            Sync and Delay_Resp by Signaling; the master grants and sends them
+            at the requested rates (Sync/Delay up to 16/s, Announce up to 8/s,
+            grants up to 300 s, max 8 clients).
+
+    config PTP_G8275_2_DOMAIN
+        int "G.8275.2 PTP domain"
+        depends on PTP_G8275_2_ENABLE
+        range 0 255
+        default 44
+        help
+            G.8275.2 uses domains 44-63, default 44. Clients must use the same.
+
     config PTP_DISPLAY_CYCLE_S
         int "Automatically cycle display screens every N seconds (0 = off)"
         depends on PTP_DISPLAY_ENABLE
