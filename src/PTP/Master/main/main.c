@@ -2447,6 +2447,72 @@ static void gsv_publish_snapshot(void)
     portEXIT_CRITICAL(&g_gnss_sig_lock);
 }
 
+/* ─── Per-satellite table (web UI satellite list) ───
+ * One entry per (constellation, PRN, signal) from GSV: elevation, azimuth,
+ * C/N0. GSA marks satellites used in the fix. Entries not refreshed for
+ * SAT_TABLE_EXPIRE_MS are dropped. Written by gnss_task, read by httpd. */
+#define SAT_TABLE_MAX 96
+#define SAT_TABLE_EXPIRE_MS 10000
+#define SAT_USED_FRESH_MS 3000
+typedef struct
+{
+    char talker[3];     /* "GP", "GL", "GA", "GB", "GQ", ... ; "" = free */
+    uint8_t sys;        /* talker_index() of the constellation */
+    uint8_t sig;        /* NMEA 4.10 signal ID (0 = not reported) */
+    uint16_t prn;
+    int8_t elev;        /* degrees, -1 = unknown */
+    int16_t az;         /* degrees, -1 = unknown */
+    uint8_t snr;        /* dB-Hz, 0 = not tracked */
+    int64_t seen_ms;
+    int64_t used_ms;    /* last GSA listing this PRN, 0 = never */
+} sat_entry_t;
+static sat_entry_t g_sats[SAT_TABLE_MAX];
+static portMUX_TYPE g_sats_lock = portMUX_INITIALIZER_UNLOCKED;
+
+static void sat_table_update(const char *talker, int sys, int sig, int prn,
+                             int elev, int az, int snr, int64_t now_ms)
+{
+    portENTER_CRITICAL(&g_sats_lock);
+    int slot = -1, oldest = 0;
+    for (int i = 0; i < SAT_TABLE_MAX; i++)
+    {
+        sat_entry_t *e = &g_sats[i];
+        if (e->talker[0] && e->prn == prn && e->sig == sig &&
+            e->talker[0] == talker[0] && e->talker[1] == talker[1])
+        {
+            slot = i;
+            break;
+        }
+        if (g_sats[i].seen_ms < g_sats[oldest].seen_ms)
+            oldest = i;
+    }
+    if (slot < 0)
+    {
+        slot = oldest; /* free entries have seen_ms 0 */
+        memset(&g_sats[slot], 0, sizeof(g_sats[slot]));
+        g_sats[slot].talker[0] = talker[0];
+        g_sats[slot].talker[1] = talker[1];
+        g_sats[slot].sys = (uint8_t)sys;
+        g_sats[slot].sig = (uint8_t)sig;
+        g_sats[slot].prn = (uint16_t)prn;
+    }
+    g_sats[slot].elev = (int8_t)elev;
+    g_sats[slot].az = (int16_t)az;
+    g_sats[slot].snr = (uint8_t)snr;
+    g_sats[slot].seen_ms = now_ms;
+    portEXIT_CRITICAL(&g_sats_lock);
+}
+
+/* GSA: mark every signal of this PRN on constellation `sys` as used. */
+static void sat_table_mark_used(int sys, int prn, int64_t now_ms)
+{
+    portENTER_CRITICAL(&g_sats_lock);
+    for (int i = 0; i < SAT_TABLE_MAX; i++)
+        if (g_sats[i].talker[0] && g_sats[i].sys == sys && g_sats[i].prn == prn)
+            g_sats[i].used_ms = now_ms;
+    portEXIT_CRITICAL(&g_sats_lock);
+}
+
 static bool parse_gsv(const char *line)
 {
     /* GSV:
@@ -2524,6 +2590,27 @@ static bool parse_gsv(const char *line)
     }
 
     int64_t now_ms = esp_timer_get_time() / 1000;
+
+    /* Per-satellite table. NMEA 4.10+ appends a signal ID after the last
+     * satellite group: (nf - 4) % 4 == 1. GN-talker GSV is skipped (no
+     * constellation information); per-constellation talkers are used. */
+    if (t != 4)
+    {
+        int nsat = (nf - 4) / 4;
+        int sig = ((nf - 4) % 4 == 1) ? (int)strtol(f[nf - 1], NULL, 16) : 0;
+        for (int k = 0; k < nsat; k++)
+        {
+            const char *fp = f[4 + 4 * k];
+            if (fp[0] == 0)
+                continue;
+            int prn = atoi(fp);
+            int el = f[5 + 4 * k][0] ? atoi(f[5 + 4 * k]) : -1;
+            int az = f[6 + 4 * k][0] ? atoi(f[6 + 4 * k]) : -1;
+            int snr = f[7 + 4 * k][0] ? atoi(f[7 + 4 * k]) : 0;
+            if (prn > 0 && prn < 1000)
+                sat_table_update(talker, t, sig, prn, el, az, snr, now_ms);
+        }
+    }
 
     /* Store this talker's reported total. Do not add it once per GSV
      * sentence because field 3 is repeated throughout the group. */
@@ -2605,6 +2692,25 @@ static bool parse_gsa(const char *line)
         {
             prn_set(new_set, prn);
             used++;
+        }
+    }
+
+    /* Satellite table "used" flags. Constellation: from the talker, or for
+     * $GNGSA from the NMEA 4.10 system ID (field 18). */
+    {
+        int sys = t;
+        if (t == 4 && nf > 18 && f[18][0])
+        {
+            static const int8_t sysid_map[] = {-1, 0, 1, 2, 3, 5, 5}; /* 1 GPS,2 GLO,3 GAL,4 BDS,5 QZSS,6 NavIC */
+            int id = (int)strtol(f[18], NULL, 16);
+            sys = (id >= 0 && id < (int)sizeof(sysid_map)) ? sysid_map[id] : -1;
+        }
+        if (sys >= 0 && sys != 4)
+        {
+            int64_t now_ms = esp_timer_get_time() / 1000;
+            for (int i = 3; i <= 14 && i < nf; i++)
+                if (f[i][0])
+                    sat_table_mark_used(sys, atoi(f[i]), now_ms);
         }
     }
 

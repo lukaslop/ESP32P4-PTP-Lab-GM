@@ -131,6 +131,19 @@
   .metric.fault, .metric.no-link { border-color:rgba(255,85,119,0.25); }
   .metric.fault .big, .metric.no-link .big { color:var(--err); }
 
+  .sat-sum { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:12px; }
+  .sat-sum .chip { font-size:11.5px; }
+  .sat-wrap { max-height:420px; overflow:auto; }
+  .sats { width:100%; border-collapse:collapse; font-size:12px; font-family:var(--mono); }
+  .sats thead th { position:sticky; top:0; background:var(--bg-1); text-align:left; padding:7px 10px;
+                   border-bottom:1px solid var(--line); color:var(--text-mute); font-weight:600;
+                   font-size:10.5px; letter-spacing:0.8px; text-transform:uppercase; }
+  .sats tbody td { padding:5px 10px; border-bottom:1px solid var(--line-soft); font-variant-numeric:tabular-nums; }
+  .sats tbody tr.unused td { color:var(--text-dim); }
+  .sats td.num { text-align:right; }
+  .snrbar { display:inline-block; vertical-align:middle; width:110px; height:8px; border-radius:4px;
+            background:var(--bg-3); overflow:hidden; margin-right:8px; }
+  .snrbar > i { display:block; height:100%; border-radius:4px; }
   .tasks { width:100%; border-collapse:collapse; font-size:12px; font-family:var(--mono); }
   .tasks thead th { text-align:left; padding:8px 10px; border-bottom:1px solid var(--line);
                     color:var(--text-dim); font-weight:600; font-size:10px;
@@ -459,6 +472,18 @@
       <div id="bmcaBody"><div class="bmca-empty">awaiting data&hellip;</div></div>
     </div>
 
+    <!-- SATELLITES -->
+    <div class="card col-12">
+      <div class="card-header"><h2>Satellites</h2><span class="badge" id="b_sats">&mdash;</span></div>
+      <div class="sat-sum" id="satSum"></div>
+      <div class="sat-wrap">
+        <table class="sats">
+          <thead><tr><th>System</th><th>PRN</th><th>Signal</th><th class="num">Elev</th><th class="num">Azim</th><th>C/N0</th><th>Fix</th></tr></thead>
+          <tbody id="satBody"><tr><td colspan="7" style="color:var(--text-mute)">awaiting data&hellip;</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+
     <!-- TASKS -->
     <div class="card col-12">
       <div class="card-header"><h2>FreeRTOS Tasks</h2><span class="badge" id="b_tasks">&mdash; tasks</span></div>
@@ -524,7 +549,7 @@
 
 /* Health-monitor poll interval (ms), injected from the C #define
    HEALTH_POLL_INTERVAL_MS so firmware and page never disagree. */
-const HEALTH_POLL_MS = " SP_STR(HEALTH_POLL_INTERVAL_MS) ";
+const HEALTH_POLL_MS = @SP_STR(HEALTH_POLL_INTERVAL_MS)@;
 
 /* ─── Icon map for known FreeRTOS task names ─── */
 const TASK_META = {
@@ -1104,6 +1129,63 @@ $("monToggle").addEventListener("click", () => setMonitoring(monTimer === null))
 $("monIdleMs").textContent = HEALTH_POLL_MS;
 
 /* ─── Polling ─── */
+/* ── Satellites (/api/sats) ── */
+const SAT_SYS = { GP:["GPS",0], GL:["GLONASS",1], GA:["Galileo",2], GB:["BeiDou",3], BD:["BeiDou",3], GQ:["QZSS",4], GI:["NavIC",5] };
+const SAT_SIG = {
+  GP:{1:"L1 C/A",2:"L1 P",3:"L1 M",4:"L2 P",5:"L2C-M",6:"L2C-L",7:"L5-I",8:"L5-Q"},
+  GL:{1:"G1 C/A",2:"G1 P",3:"G2 C/A",4:"G2 P"},
+  GA:{1:"E5a",2:"E5b",3:"E5a+b",4:"E6-A",5:"E6-BC",6:"E1-A",7:"E1-BC"},
+  GB:{1:"B1I",2:"B1Q",3:"B1C",4:"B1A",5:"B2a",6:"B2b",7:"B2a+b",8:"B3I",9:"B3Q",10:"B3A",11:"B2I",12:"B2Q"},
+  GQ:{1:"L1 C/A",2:"L1C-D",3:"L1C-P",4:"LIS",5:"L2C-M",6:"L2C-L",7:"L5-I",8:"L5-Q"},
+};
+SAT_SIG.BD = SAT_SIG.GB;
+function snrColor(s) { return s >= 40 ? "var(--ok)" : s >= 30 ? "var(--accent)" : s >= 20 ? "var(--warn)" : "var(--err)"; }
+function renderSats(d) {
+  const sats = (d && d.sats) || [];
+  const rows = sats.map(a => ({ t:a[0], prn:a[1], sig:a[2], el:a[3], az:a[4], snr:a[5], used:a[6] === 1 }));
+  rows.sort((x, y) => ((SAT_SYS[x.t]||[x.t,9])[1] - (SAT_SYS[y.t]||[y.t,9])[1]) || (y.snr - x.snr) || (x.prn - y.prn));
+  /* summary: per system unique satellites tracked (C/N0 > 0) / used */
+  const per = {};
+  for (const r of rows) {
+    const name = (SAT_SYS[r.t] || [r.t])[0];
+    const p = per[name] || (per[name] = { seen:new Set(), trk:new Set(), used:new Set(), snr:[] });
+    p.seen.add(r.prn);
+    if (r.snr > 0) { p.trk.add(r.prn); p.snr.push(r.snr); }
+    if (r.used) p.used.add(r.prn);
+  }
+  let totSeen = 0, totUsed = 0, sum = "";
+  for (const [name, p] of Object.entries(per)) {
+    totSeen += p.seen.size; totUsed += p.used.size;
+    const avg = p.snr.length ? Math.round(p.snr.reduce((a, b) => a + b, 0) / p.snr.length) : 0;
+    sum += '<span class="chip ' + (p.used.size ? "ok" : "info") + '">' + name + " " + p.used.size + "/" + p.seen.size +
+           (avg ? " &middot; avg " + avg + " dB-Hz" : "") + "</span>";
+  }
+  $("satSum").innerHTML = sum;
+  setText("b_sats", rows.length ? totUsed + " used / " + totSeen + " in view" : "no data");
+  if (!rows.length) {
+    $("satBody").innerHTML = '<tr><td colspan="7" style="color:var(--text-mute)">no satellites reported</td></tr>';
+    return;
+  }
+  $("satBody").innerHTML = rows.map(r => {
+    const sys = (SAT_SYS[r.t] || [r.t])[0];
+    const sig = r.sig ? ((SAT_SIG[r.t] || {})[r.sig] || ("sig " + r.sig)) : "&mdash;";
+    const w = Math.max(0, Math.min(100, (r.snr / 55) * 100));
+    const bar = r.snr > 0
+      ? '<span class="snrbar"><i style="width:' + w + '%;background:' + snrColor(r.snr) + '"></i></span>' + r.snr
+      : '<span class="snrbar"></span><span style="color:var(--text-mute)">&ndash;</span>';
+    return '<tr class="' + (r.used ? "" : "unused") + '"><td>' + sys + "</td><td>" + r.prn + "</td><td>" + sig +
+           '</td><td class="num">' + (r.el >= 0 ? r.el + "&deg;" : "&ndash;") + '</td><td class="num">' +
+           (r.az >= 0 ? r.az + "&deg;" : "&ndash;") + "</td><td>" + bar + "</td><td>" +
+           (r.used ? '<span class="chip ok">used</span>' : "") + "</td></tr>";
+  }).join("");
+}
+async function pollSats() {
+  try {
+    const r = await fetch("/api/sats", { cache: "no-store" });
+    if (r.ok) renderSats(await r.json());
+  } catch (err) { console.warn("sats poll failed:", err); }
+}
+
 async function poll() {
   /* Opt-in: while monitoring is active and the box is checked, skip the
      /api/status request entirely so the page issues only /api/health. */
@@ -1129,6 +1211,8 @@ async function poll() {
 
 poll();
 setInterval(poll, 5000);
+pollSats();
+setInterval(pollSats, 5000);
 </script>
 </body>
 </html>

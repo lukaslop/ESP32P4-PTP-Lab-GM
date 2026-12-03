@@ -691,6 +691,59 @@ static esp_err_t status_handler(httpd_req_t *req)
  *  /api/status does. Same seqlock, same web_append_bmca() fragment as
  *  /api/status, so the two endpoints can never disagree.
  * --------------------------------------------------------------------------- */
+/* ----------------------------------------------------------------------------
+ *  GET /api/sats  --  satellites currently reported by the receiver
+ *
+ *  {"age_ms":N,"sats":[[talker,prn,sig,elev,az,snr,used],...]}
+ *  talker = NMEA talker ("GP","GL","GA","GB","GQ",...), sig = NMEA 4.10
+ *  signal ID (0 = not reported), elev/az = degrees (-1 unknown),
+ *  snr = C/N0 dB-Hz (0 = not tracked), used = 1 if in the last fix (GSA).
+ * --------------------------------------------------------------------------- */
+static esp_err_t sats_handler(httpd_req_t *req)
+{
+    sat_entry_t *snap = (sat_entry_t *)malloc(sizeof(g_sats));
+    const size_t BUF_SZ = SAT_TABLE_MAX * 40 + 64;
+    char *buf = (char *)malloc(BUF_SZ);
+    if (!snap || !buf)
+    {
+        free(snap);
+        free(buf);
+        httpd_resp_send_500(req);
+        return ESP_FAIL;
+    }
+    portENTER_CRITICAL(&g_sats_lock);
+    memcpy(snap, g_sats, sizeof(g_sats));
+    portEXIT_CRITICAL(&g_sats_lock);
+
+    int64_t now_ms = esp_timer_get_time() / 1000;
+    int64_t newest = 0;
+    size_t off = web_append(buf, BUF_SZ, 0, "{\"sats\":[");
+    bool first = true;
+    for (int i = 0; i < SAT_TABLE_MAX; i++)
+    {
+        const sat_entry_t *e = &snap[i];
+        if (!e->talker[0] || now_ms - e->seen_ms > SAT_TABLE_EXPIRE_MS)
+            continue;
+        if (e->seen_ms > newest)
+            newest = e->seen_ms;
+        bool used = e->used_ms != 0 && now_ms - e->used_ms < SAT_USED_FRESH_MS;
+        off = web_append(buf, BUF_SZ, off, "%s[\"%c%c\",%u,%u,%d,%d,%u,%d]",
+                         first ? "" : ",", e->talker[0], e->talker[1],
+                         (unsigned)e->prn, (unsigned)e->sig, (int)e->elev,
+                         (int)e->az, (unsigned)e->snr, used ? 1 : 0);
+        first = false;
+    }
+    off = web_append(buf, BUF_SZ, off, "],\"age_ms\":%lld}",
+                     newest ? (long long)(now_ms - newest) : -1LL);
+    free(snap);
+
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-cache, no-store, must-revalidate");
+    esp_err_t r = httpd_resp_send(req, buf, off);
+    free(buf);
+    return r;
+}
+
 static esp_err_t bmca_handler(httpd_req_t *req)
 {
     bool i_am_master = g_i_am_master;
@@ -1045,7 +1098,7 @@ static httpd_handle_t web_server_start(void)
     config.server_port      = 80;
     config.ctrl_port        = 32768;        /* default; explicit for clarity */
     config.max_open_sockets = 4;            /* page + a few XHRs */
-    config.max_uri_handlers = 10;           /* OTA routes + /api/bmca + /api/bmca/priority + /api/reboot (9 used) */
+    config.max_uri_handlers = 12;           /* OTA routes + /api/bmca + /api/bmca/priority + /api/reboot + /api/sats (10 used) */
     config.stack_size       = 8192;         /* OTA needs slightly more stack */
     config.lru_purge_enable = true;
     config.recv_wait_timeout = 30;          /* OTA: large uploads can pause */
@@ -1130,12 +1183,21 @@ static httpd_handle_t web_server_start(void)
     httpd_register_uri_handler(server, &uri_bmca_priority);
     httpd_register_uri_handler(server, &uri_reboot);
 
+    static const httpd_uri_t uri_sats = {
+        .uri      = "/api/sats",
+        .method   = HTTP_GET,
+        .handler  = sats_handler,
+        .user_ctx = NULL,
+    };
+    httpd_register_uri_handler(server, &uri_sats);
+
     ESP_LOGI(WEB_TAG, "HTTP server ready -- open http://<device-ip>/ in a browser");
     ESP_LOGI(WEB_TAG, "  GET  /            -> status page");
     ESP_LOGI(WEB_TAG, "  POST /api/reboot  -> restart (OTA credentials)");
     ESP_LOGI(WEB_TAG, "  GET  /api/status  -> status JSON");
     ESP_LOGI(WEB_TAG, "  GET  /api/health  -> load/soak health JSON (heap/cpu/stack/jitter)");
     ESP_LOGI(WEB_TAG, "  GET  /api/bmca    -> BMCA snapshot JSON (1 Hz poll)");
+    ESP_LOGI(WEB_TAG, "  GET  /api/sats    -> satellites in view (GSV/GSA)");
     ESP_LOGI(WEB_TAG, "  POST /api/bmca/priority -> set priority1/priority2 (OTA auth)");
     ESP_LOGI(WEB_TAG, "  GET  /ota         -> OTA upload page");
     ESP_LOGI(WEB_TAG, "  GET  /api/ota/info-> OTA partition info JSON");
