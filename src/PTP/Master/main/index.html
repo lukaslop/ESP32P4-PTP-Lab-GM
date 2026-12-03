@@ -131,6 +131,10 @@
   .metric.fault, .metric.no-link { border-color:rgba(255,85,119,0.25); }
   .metric.fault .big, .metric.no-link .big { color:var(--err); }
 
+  .cli-grid { display:grid; grid-template-columns:3fr 2fr; gap:22px; }
+  @media (max-width:960px){ .cli-grid{grid-template-columns:1fr;} }
+  .cli-h { font-size:12px; font-weight:600; color:var(--text-dim); margin:0 0 6px 2px; letter-spacing:0.4px; }
+  .cli-h span { font-weight:400; color:var(--text-mute); }
   .sat-sum { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:12px; }
   .sat-sum .chip { font-size:11.5px; }
   .sat-wrap { max-height:420px; overflow:auto; }
@@ -330,34 +334,37 @@
       </div>
     </div>
 
-    <!-- MEMORY -->
+    <!-- OPERATIONS -->
     <div class="card col-4">
-      <div class="card-header"><h2>Memory</h2><span class="badge">internal heap</span></div>
+      <div class="card-header"><h2>Operations</h2><span class="badge" id="b_ops">since boot</span></div>
       <div class="rows">
-        <div class="row"><span class="icon">&#x1F49A;</span>
-          <span class="label">Free heap<span class="hint">MALLOC_CAP_INTERNAL</span></span>
-          <span class="value ok" id="v_heap_free">&mdash;</span></div>
-        <div class="row"><span class="icon">&#x1F4C9;</span>
-          <span class="label">Min ever free<span class="hint">low-water mark since boot</span></span>
-          <span class="value warn" id="v_heap_min">&mdash;</span></div>
-        <div class="row"><span class="icon">&#x1F9F1;</span>
-          <span class="label">Largest free block</span>
-          <span class="value" id="v_heap_lfb">&mdash;</span></div>
-        <div class="row" title="Internal SRAM that can be accessed by the ESP32-P4 retention-DMA engine. ESP-IDF may also use it as ordinary heap memory."><span class="icon">&#x1F3DB;&#xFE0F;</span>
-          <span class="label">Retention-capable RAM<span class="hint">MALLOC_CAP_RETENTION &middot; free / total</span></span>
-          <span class="value dim" id="v_retent">&mdash;</span></div>
-        <div class="row"><span class="icon">&#x1F4D0;</span>
-          <span class="label">Internal heap total<span class="hint">heap-managed &middot; MALLOC_CAP_INTERNAL</span></span>
-          <span class="value dim" id="v_ram">&mdash;</span></div>
-        <div class="row"><span class="icon">&#x1F50B;</span>
-          <span class="label">RTC heap<span class="hint">heap-managed</span></span>
-          <span class="value dim" id="v_rtcram">&mdash;</span></div>
-        <div class="row"><span class="icon">&#x1F4BD;</span>
-          <span class="label">TCM<span class="hint">heap-managed</span></span>
-          <span class="value dim" id="v_tcm">&mdash;</span></div>
-        <div class="row"><span class="icon">&#x267B;&#xFE0F;</span>
-          <span class="label">Leak delta<span class="hint">since baseline</span></span>
-          <span class="value ok" id="v_leak">&mdash;</span></div>
+        <div class="row"><span class="icon">&#x23F1;&#xFE0F;</span>
+          <span class="label">Time locked<span class="hint">share of uptime</span></span>
+          <span class="value ok" id="o_lockpct">&mdash;</span></div>
+        <div class="row"><span class="icon">&#x1F513;</span>
+          <span class="label">Lock history<span class="hint">locks / losses / holdovers</span></span>
+          <span class="value" id="o_locks">&mdash;</span></div>
+        <div class="row"><span class="icon">&#x1F552;</span>
+          <span class="label">Last lock loss</span>
+          <span class="value dim" id="o_lastloss">&mdash;</span></div>
+        <div class="row"><span class="icon">&#x1F4E1;</span>
+          <span class="label">PTP clients<span class="hint">active &middot; Delay_Req last 30 s</span></span>
+          <span class="value accent" id="o_ptpcli">&mdash;</span></div>
+        <div class="row"><span class="icon">&#x1F4E8;</span>
+          <span class="label">PTP traffic<span class="hint">Sync / Announce / Delay_Resp sent</span></span>
+          <span class="value dim" id="o_ptptx">&mdash;</span></div>
+        <div class="row"><span class="icon">&#x26A0;&#xFE0F;</span>
+          <span class="label">PTP send problems<span class="hint">Delay_Resp drops / Sync w/o HW timestamp</span></span>
+          <span class="value ok" id="o_ptperr">&mdash;</span></div>
+        <div class="row"><span class="icon">&#x1F570;&#xFE0F;</span>
+          <span class="label">NTP<span class="hint">requests &middot; active clients (15 min)</span></span>
+          <span class="value accent" id="o_ntp">&mdash;</span></div>
+        <div class="row"><span class="icon">&#x1F6F0;&#xFE0F;</span>
+          <span class="label">GNSS fix geometry<span class="hint">fix mode &middot; PDOP / HDOP / VDOP</span></span>
+          <span class="value info" id="o_dop">&mdash;</span></div>
+        <div class="row"><span class="icon">&#x1F4BE;</span>
+          <span class="label">Free heap<span class="hint">now / lowest since boot</span></span>
+          <span class="value" id="o_heap">&mdash;</span></div>
       </div>
     </div>
 
@@ -484,56 +491,18 @@
       </div>
     </div>
 
-    <!-- TASKS -->
+    <!-- CLIENTS -->
     <div class="card col-12">
-      <div class="card-header"><h2>FreeRTOS Tasks</h2><span class="badge" id="b_tasks">&mdash; tasks</span></div>
-      <table class="tasks">
-        <thead>
-          <tr>
-            <th style="width:24%">Task</th>
-            <th style="width:10%">Priority</th>
-            <th style="width:14%">Stack</th>
-            <th style="width:18%">High-water mark</th>
-            <th style="width:10%">Core</th>
-            <th>Role</th>
-          </tr>
-        </thead>
-        <tbody id="tasksBody">
-          <tr><td colspan="6" style="text-align:center; color:var(--text-mute); padding:20px;">awaiting data&hellip;</td></tr>
-        </tbody>
-      </table>
-    </div>
-
-    <!-- LOAD / SOAK MONITOR (opt-in; polls /api/health) -->
-    <div class="card col-12">
-      <div class="card-header">
-        <h2>Load / Soak Monitor</h2>
-        <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap;">
-          <label class="mon-check" title="While monitoring, stop the 5s /api/status poll so the page requests only /api/health"><input type="checkbox" id="monPauseStatus"> pause status poll</label>
-          <span class="badge" id="monBadge">stopped &middot; polls /api/health</span>
-          <span class="btn-mon" id="monToggle"><span class="icon">&#x25B6;&#xFE0F;</span><span id="monToggleText">Start monitoring</span></span>
-        </div>
-      </div>
-      <div id="monIdle" class="mon-idle">Monitoring is off &mdash; the device is <strong>not</strong> polled until you opt in.<br>Click &ldquo;Start monitoring&rdquo; to begin fetching <code>/api/health</code> every <span id="monIdleMs">1000</span>&nbsp;ms.</div>
-      <div id="monBody" style="display:none;">
-        <div class="mon-stats">
-          <div class="metric"><div class="metric-head"><span class="icon">&#x1F4C8;</span><span class="label">Sync Jitter p2p</span></div><div class="big" id="h_jit">&mdash;</div><div class="sub" id="h_jit_sub">peak-to-peak &middot; window</div></div>
-          <div class="metric"><div class="metric-head"><span class="icon">&#x1F525;</span><span class="label">RX Task CPU</span></div><div class="big" id="h_rxcpu">&mdash;</div><div class="sub" id="h_rxcpu_sub">ptp_rx share</div></div>
-          <div class="metric"><div class="metric-head"><span class="icon">&#x1F4C9;</span><span class="label">Heap Min</span></div><div class="big" id="h_heapmin">&mdash;</div><div class="sub" id="h_heapmin_sub">low-water since boot</div></div>
-          <div class="metric"><div class="metric-head"><span class="icon">&#x1F4D0;</span><span class="label">RX Stack HWM</span></div><div class="big" id="h_rxstack">&mdash;</div><div class="sub" id="h_rxstack_sub">headroom remaining</div></div>
-        </div>
-        <div class="mon-spark">
-          <div class="spark-box"><div class="sh"><span class="t">Sync jitter p2p (&#xB5;s)</span><span class="v" id="sp_jit_v">&mdash;</span></div><canvas id="sp_jit" width="560" height="48"></canvas></div>
-          <div class="spark-box"><div class="sh"><span class="t">Heap min (KB)</span><span class="v" id="sp_heap_v">&mdash;</span></div><canvas id="sp_heap" width="560" height="48"></canvas></div>
-        </div>
-        <table class="tasks" style="margin-top:6px;">
-          <thead><tr><th style="width:30%">Task</th><th style="width:14%">Priority</th><th style="width:30%">CPU (since last poll)</th><th>Stack high-water</th></tr></thead>
-          <tbody id="monTasksBody"><tr><td colspan="4" style="text-align:center;color:var(--text-mute);padding:16px;">awaiting first poll&hellip;</td></tr></tbody>
-        </table>
-        <div style="margin-top:10px; font-family:var(--mono); font-size:10.5px; color:var(--text-mute); letter-spacing:0.5px;">Last health poll <span id="monLast">&mdash;</span> &middot; interval <span id="monInt">&mdash;</span>&nbsp;ms &middot; <span id="monRt">&mdash;</span></div>
+      <div class="card-header"><h2>Clients</h2><span class="badge" id="b_clients">&mdash;</span></div>
+      <div class="cli-grid">
+        <div><div class="cli-h">PTP <span>(Delay_Req, last 30 s)</span></div>
+          <table class="sats"><thead><tr><th>Clock identity</th><th>MAC (derived)</th><th class="num">Requests</th><th class="num">Rate</th><th class="num">Last seen</th></tr></thead>
+          <tbody id="ptpCliBody"><tr><td colspan="5" style="color:var(--text-mute)">awaiting data&hellip;</td></tr></tbody></table></div>
+        <div><div class="cli-h">NTP <span>(last 15 min)</span></div>
+          <table class="sats"><thead><tr><th>Address</th><th class="num">Requests</th><th class="num">Last seen</th></tr></thead>
+          <tbody id="ntpCliBody"><tr><td colspan="3" style="color:var(--text-mute)">awaiting data&hellip;</td></tr></tbody></table></div>
       </div>
     </div>
-
   </div>
 
   <footer>
@@ -547,30 +516,8 @@
 <script>
 "use strict";
 
-/* Health-monitor poll interval (ms), injected from the C #define
-   HEALTH_POLL_INTERVAL_MS so firmware and page never disagree. */
-const HEALTH_POLL_MS = @SP_STR(HEALTH_POLL_INTERVAL_MS)@;
 
 /* ─── Icon map for known FreeRTOS task names ─── */
-const TASK_META = {
-  "ptp_rx":   { icon:"\u{1F4E5}", role:"L2TAP RX, hw timestamps, dispatch" },
-  "ptp_tx":   { icon:"\u{1F4E4}", role:"Sync / Announce" },
-  "dresp":    { icon:"\u{1F4EC}", role:"Delay_Resp worker" },
-  "gnss":      { icon:"\u{1F6F0}\uFE0F", role:"NMEA parser \u00B7 UART1 @ 115200" },
-  "gnss_sig": { icon:"\u{1F4E1}", role:"GNSS signal monitor" },
-  "servo":    { icon:"\u2699\uFE0F", role:"PI servo, freq/step discipline" },
-  "pps_task": { icon:"\u{1F551}", role:"1-PPS edge handler, PHC capture" },
-  "pps_led":  { icon:"\u{1F4A1}", role:"PPS visual indicator (GPIO 3)" },
-  "led":      { icon:"\u{1F506}", role:"Status LED state machine" },
-  "display":  { icon:"\u{1F4FA}", role:"SH1106 OLED \u00B7 5 screens" },
-  "btn":      { icon:"\u{1F518}", role:"Display button \u00B7 GPIO 1" },
-  "dhcp_fb":  { icon:"\u{1F310}", role:"DHCP fallback \u00B7 30 s timeout" },
-  "heap_mon": { icon:"\u{1F4CA}", role:"Heap watchdog \u00B7 60 s interval" },
-  "wdt":      { icon:"\u{1F415}", role:"Watchdog \u00B7 EMAC restart logic" },
-  "bmca_log": { icon:"\u{1F451}", role:"BMCA role-change logging" },
-  "httpd":    { icon:"\u{1F310}", role:"HTTP server (this page)" },
-  "main":     { icon:"\u{1F3E1}", role:"Init & supervision (idle)" }
-};
 
 /* ─── Helpers ─── */
 const $ = (id) => document.getElementById(id);
@@ -600,13 +547,6 @@ function formatUptime(s) {
   return pad(h) + ":" + pad(m) + ":" + pad(sec);
 }
 
-function prioClass(p) {
-  if (p >= 7) return "prio p7";
-  if (p === 6) return "prio p6";
-  if (p === 5) return "prio p5";
-  if (p === 2) return "prio p2";
-  return "prio p1";
-}
 
 function shortId(id) {
   if (!id) return "\u2014";
@@ -628,13 +568,6 @@ function applyConfigLabels(cfg) {
   setText("b_ptp", "grandmaster \u00B7 " + (cfg.ptp.two_step ? "2-step" : "1-step"));
   setText("hdr_domain", "Domain " + cfg.ptp.domain);
   setText("v_ppsled_hint", "GPIO " + cfg.hw.pps_led_gpio + " \u00B7 " + cfg.hw.pps_led_on_ms + " ms pulse");
-
-  const patch = (name, role) => { if (TASK_META[name]) TASK_META[name].role = role; };
-  patch("gnss", "NMEA parser \u00B7 UART" + cfg.hw.gnss_uart + " @ " + cfg.hw.gnss_baud);
-  patch("display", "SH1106 OLED \u00B7 " + cfg.hw.display_screens + " screens");
-  patch("btn", "Display button \u00B7 GPIO " + cfg.hw.button_gpio);
-  patch("dhcp_fb", "DHCP fallback \u00B7 " + (cfg.net.dhcp_fallback_timeout_ms/1000) + " s timeout");
-  patch("heap_mon", "Heap watchdog \u00B7 " + (cfg.mon.heap_mon_interval_ms/1000) + " s interval");
 }
 
 /* ─── BMCA card ─── */
@@ -853,25 +786,8 @@ function render(d) {
                     (d.flash_mode || "\u2014") + " \u00B7 " + (d.flash_mhz != null ? d.flash_mhz + " MHz" : "\u2014"));
   setText("v_uptime", formatUptime(d.uptime_s || 0));
 
-  /* Memory */
-  setText("v_heap_free", fmtKB(d.heap_free || 0));
-  setText("v_heap_min",  fmtKB(d.heap_min  || 0));
-  setText("v_heap_lfb",  fmtKB(d.heap_lfb  || 0));
-  const retentTotal = d.retent_total != null ? d.retent_total : 0;
-  const retentFree  = d.retent_free  != null ? d.retent_free  : 0;
-  setText("v_retent", fmtKB(retentFree) + " free / " + fmtKB(retentTotal));
-  setText("v_ram",    d.heap_internal_total != null ? fmtKB(d.heap_internal_total) : "\u2014");
-  setText("v_rtcram", d.rtc_heap_total != null ? fmtKB(d.rtc_heap_total) : "not in heap");
-  setText("v_tcm",    d.tcm_heap_total != null ? fmtKB(d.tcm_heap_total) : "not in heap");
-  const lv = $("v_leak");
-  if (typeof d.heap_leak === "number") {
-    const sign = d.heap_leak >= 0 ? "+" : "";
-    setText("v_leak", sign + d.heap_leak + " B");
-    lv.className = "value " + (Math.abs(d.heap_leak) > 1024 ? "warn" : "ok");
-  } else {
-    setText("v_leak", "measuring\u2026");
-    lv.className = "value dim";
-  }
+  /* Operations */
+  renderOps(d);
 
   /* Network */
   const linkUp = !!d.link_up;
@@ -1004,131 +920,66 @@ function render(d) {
      afterwards from /api/bmca using the same rendering function. */
   renderBmcaCard(bmca, (typeof d.uptime_s === "number" ? d.uptime_s * 1000 : null), roleUp, d.config);
 
-  /* Tasks */
-  if (Array.isArray(d.tasks)) {
-    const body = $("tasksBody");
-    setText("b_tasks", d.tasks.length + " active \u00B7 multicore");
-    body.innerHTML = d.tasks.map(t => {
-      const meta = TASK_META[t.name] || { icon: "\u{1F539}", role: "\u2014" };
-      const used = (t.stack_bytes && t.hwm_bytes != null)
-                 ? Math.round(100 * (1 - t.hwm_bytes / t.stack_bytes))
-                 : 0;
-      const usedBytes = (t.stack_bytes != null && t.hwm_bytes != null)
-                      ? (t.stack_bytes - t.hwm_bytes)
-                      : 0;
-      const usedDisp = usedBytes >= 1024
-                     ? (usedBytes/1024).toFixed(1) + " KB"
-                     : usedBytes + " B";
-      return ""
-        + "<tr>"
-        + '<td><span class="tname"><span class="icon">' + meta.icon + "</span>" + t.name + "</span></td>"
-        + '<td><span class="' + prioClass(t.priority) + '">' + t.priority + "</span></td>"
-        + "<td>" + (t.stack_bytes != null ? t.stack_bytes + " B" : "\u2014") + "</td>"
-        + '<td><span class="bar"><i style="width:' + used + '%"></i></span>' + usedDisp + "</td>"
-        + "<td>" + (t.core != null ? t.core : "\u2014") + "</td>"
-        + "<td>" + meta.role + "</td>"
-        + "</tr>";
-    }).join("");
-  }
-
   /* Footer timestamp */
   const now = new Date();
   const pad = (n) => String(n).padStart(2, "0");
   setText("lastRefresh", pad(now.getUTCHours()) + ":" + pad(now.getUTCMinutes()) + ":" + pad(now.getUTCSeconds()) + " UTC");
 }
 
-/* ─── Load / Soak monitor (opt-in; polls /api/health only when started) ─── */
-const HCAP = 180;
-const HJIT = [], HHEAP = [];
-let monTimer = null;
-
-function fmtBytes(b){ if (b==null) return "\u2014"; if (b>=1048576) return (b/1048576).toFixed(2)+" MB"; if (b>=1024) return (b/1024).toFixed(1)+" KB"; return b+" B"; }
-
-function drawSpark(id, arr, color){
-  const c = $(id); if (!c) return; const ctx = c.getContext("2d");
-  const W = c.width, H = c.height; ctx.clearRect(0,0,W,H);
-  if (arr.length < 2) return;
-  let mn = Math.min.apply(null, arr), mx = Math.max.apply(null, arr);
-  if (mx - mn < 1e-9) { mn -= 1; mx += 1; }
-  const n = arr.length, dx = W/(HCAP-1);
-  ctx.lineWidth = 1.5; ctx.strokeStyle = color; ctx.beginPath();
-  for (let i=0;i<n;i++){ const x=i*dx; const y=H-3-((arr[i]-mn)/(mx-mn))*(H-6); if(i===0)ctx.moveTo(x,y); else ctx.lineTo(x,y); }
-  ctx.stroke();
-  ctx.globalAlpha=0.12; ctx.lineTo((n-1)*dx,H); ctx.lineTo(0,H); ctx.closePath(); ctx.fillStyle=color; ctx.fill(); ctx.globalAlpha=1;
+/* ─── Operations card ─── */
+function fmtAgo(sec) {
+  if (sec == null) return "never";
+  if (sec < 90) return sec + " s ago";
+  if (sec < 5400) return Math.round(sec / 60) + " min ago";
+  if (sec < 172800) return (sec / 3600).toFixed(1) + " h ago";
+  return (sec / 86400).toFixed(1) + " d ago";
+}
+function renderOps(d) {
+  const lh = d.lock_hist || {}, pt = d.ptp_traffic || {}, ntp = d.ntp || {}, g = d.gnss_geom || {};
+  const pct = lh.locked_pct != null ? lh.locked_pct : null;
+  setText("o_lockpct", pct != null ? pct.toFixed(2) + " %" : "—");
+  setClass("o_lockpct", "value " + (pct == null ? "dim" : pct >= 99 ? "ok" : pct >= 90 ? "warn" : "err"));
+  setText("o_locks", (lh.locks ?? "—") + " / " + (lh.lock_losses ?? "—") + " / " + (lh.holdovers ?? "—"));
+  setText("o_lastloss", fmtAgo(lh.last_loss_ago_s));
+  setText("o_ptpcli", (d.slaves_active ?? 0) + " active");
+  setText("o_ptptx", (pt.sync_tx ?? 0) + " / " + (pt.announce_tx ?? 0) + " / " + (pt.delay_resp_tx ?? 0));
+  const errs = (pt.delay_resp_drops || 0) + (pt.txts_fallbacks || 0);
+  setText("o_ptperr", (pt.delay_resp_drops ?? 0) + " / " + (pt.txts_fallbacks ?? 0));
+  setClass("o_ptperr", "value " + (errs ? "warn" : "ok"));
+  setText("o_ntp", ntp.running ? (ntp.requests + " req · " + ntp.clients_active + " client" + (ntp.clients_active === 1 ? "" : "s")) : "not running");
+  const modes = { 1: "no fix", 2: "2D", 3: "3D" };
+  setText("o_dop", g.fix_mode ? (modes[g.fix_mode] || "?") + " · " + g.pdop.toFixed(2) + " / " + g.hdop.toFixed(2) + " / " + g.vdop.toFixed(2) : "—");
+  setText("o_heap", fmtKB(d.heap_free || 0) + " / " + fmtKB(d.heap_min || 0));
 }
 
-function renderHealth(d){
-  const sj = d.sync_jitter || {};
-  const p2p = (sj.p2p_us!=null) ? sj.p2p_us : null;
-  setText("h_jit", p2p!=null ? (p2p/1000).toFixed(2)+" ms" : "\u2014");
-  setText("h_jit_sub", "win " + (sj.window!=null?sj.window:0) + " \u00B7 mean " + (sj.mean_us!=null?(sj.mean_us/1000).toFixed(3)+" ms":"\u2014"));
-  const rx = d.rx_task || {};
-  setText("h_rxcpu", rx.cpu_pct!=null ? rx.cpu_pct.toFixed(1)+" %" : (d.runtime_stats?"0.0 %":"n/a"));
-  setText("h_rxcpu_sub", d.runtime_stats ? "ptp_rx share of total" : "enable run-time stats");
-  setText("h_heapmin", d.heap ? fmtBytes(d.heap.min) : "\u2014");
-  setText("h_heapmin_sub", d.heap ? "free now " + fmtBytes(d.heap.free) : "\u2014");
-  setText("h_rxstack", rx.stack_hwm!=null ? fmtBytes(rx.stack_hwm) : "\u2014");
-  setText("h_rxstack_sub", rx.stack_size!=null ? "of " + fmtBytes(rx.stack_size) : "headroom");
-
-  if (p2p!=null){ HJIT.push(p2p); if(HJIT.length>HCAP)HJIT.shift(); }
-  if (d.heap && d.heap.min!=null){ HHEAP.push(d.heap.min/1024); if(HHEAP.length>HCAP)HHEAP.shift(); }
-  drawSpark("sp_jit", HJIT, "#ffb86c"); drawSpark("sp_heap", HHEAP, "#50fa7b");
-  setText("sp_jit_v", p2p!=null ? p2p + " \u00B5s" : "\u2014");
-  setText("sp_heap_v", (d.heap&&d.heap.min!=null) ? (d.heap.min/1024).toFixed(0)+" KB" : "\u2014");
-
-  if (Array.isArray(d.tasks)){
-    const body = $("monTasksBody");
-    body.innerHTML = d.tasks.slice().sort((a,b)=>(b.cpu_pct||0)-(a.cpu_pct||0)).map(t => {
-      const meta = TASK_META[t.name] || { icon:"\u{1F539}" };
-      const cpu = (t.cpu_pct!=null) ? t.cpu_pct.toFixed(1)+" %" : "\u2014";
-      const cpuW = (t.cpu_pct!=null) ? Math.max(0,Math.min(100,t.cpu_pct)) : 0;
-      const hwm = (t.stack_hwm!=null) ? fmtBytes(t.stack_hwm) : "\u2014";
-      return "<tr>"
-        + '<td><span class="tname"><span class="icon">' + meta.icon + "</span>" + t.name + "</span></td>"
-        + '<td><span class="' + prioClass(t.prio) + '">' + (t.prio!=null?t.prio:"\u2014") + "</span></td>"
-        + '<td><span class="bar"><i style="width:' + cpuW + '%"></i></span>' + cpu + "</td>"
-        + "<td>" + hwm + "</td>"
-        + "</tr>";
-    }).join("");
-  }
-
-  const now = new Date(); const pad = (n)=>String(n).padStart(2,"0");
-  setText("monLast", pad(now.getUTCHours())+":"+pad(now.getUTCMinutes())+":"+pad(now.getUTCSeconds())+" UTC");
-  setText("monRt", d.runtime_stats ? "run-time stats: on" : "run-time stats: OFF (cpu n/a)");
+/* ─── Clients card (/api/clients) ─── */
+function eui64ToMac(id) {
+  /* EUI-64 built from a MAC by inserting FF:FE in the middle */
+  if (id.length !== 16 || id.substring(6, 10).toLowerCase() !== "fffe") return "—";
+  const m = id.substring(0, 6) + id.substring(10);
+  return m.match(/../g).join(":").toUpperCase();
 }
-
-async function healthPoll(){
+function renderClients(c) {
+  const ptp = (c && c.ptp) || [], ntp = (c && c.ntp) || [];
+  setText("b_clients", ptp.length + " PTP · " + ntp.length + " NTP");
+  $("ptpCliBody").innerHTML = ptp.length ? ptp.sort((a, b) => a.id.localeCompare(b.id)).map(p => {
+    const span = Math.max(1, p.first_s - p.last_s);
+    const rate = p.req > 1 ? (p.req / span).toFixed(2) + "/s" : "—";
+    const id = p.id.match(/..../g).join(" ").toUpperCase();
+    return "<tr><td>" + id + "</td><td>" + eui64ToMac(p.id) + '</td><td class="num">' + p.req +
+           '</td><td class="num">' + rate + '</td><td class="num">' + fmtAgo(p.last_s) + "</td></tr>";
+  }).join("") : '<tr><td colspan="5" style="color:var(--text-mute)">no PTP clients</td></tr>';
+  $("ntpCliBody").innerHTML = ntp.length ? ntp.sort((a, b) => b.req - a.req).map(n =>
+    "<tr><td>" + n.ip + '</td><td class="num">' + n.req + '</td><td class="num">' + fmtAgo(n.last_s) + "</td></tr>"
+  ).join("") : '<tr><td colspan="3" style="color:var(--text-mute)">no NTP clients</td></tr>';
+}
+async function pollClients() {
   try {
-    const r = await fetch("/api/health", { cache:"no-store" });
-    if (!r.ok) throw new Error("HTTP "+r.status);
-    renderHealth(await r.json());
-  } catch (err) {
-    setText("monRt", "poll failed: " + err.message);
-    console.warn("health poll failed:", err);
-  }
+    const r = await fetch("/api/clients", { cache: "no-store" });
+    if (r.ok) renderClients(await r.json());
+  } catch (err) { console.warn("clients poll failed:", err); }
 }
 
-function setMonitoring(on){
-  const btn = $("monToggle"), txt = $("monToggleText"), badge = $("monBadge");
-  if (on){
-    $("monIdle").style.display = "none"; $("monBody").style.display = "block";
-    btn.classList.add("on"); txt.textContent = "Stop monitoring";
-    badge.textContent = "monitoring \u00B7 " + HEALTH_POLL_MS + " ms";
-    setText("monInt", HEALTH_POLL_MS);
-    healthPoll();
-    monTimer = setInterval(healthPoll, HEALTH_POLL_MS);
-  } else {
-    if (monTimer){ clearInterval(monTimer); monTimer = null; }
-    btn.classList.remove("on"); txt.textContent = "Start monitoring";
-    badge.textContent = "stopped \u00B7 polls /api/health";
-    poll();
-  }
-}
-
-$("monToggle").addEventListener("click", () => setMonitoring(monTimer === null));
-$("monIdleMs").textContent = HEALTH_POLL_MS;
-
-/* ─── Polling ─── */
 /* ── Satellites (/api/sats) ── */
 const SAT_SYS = { GP:["GPS",0], GL:["GLONASS",1], GA:["Galileo",2], GB:["BeiDou",3], BD:["BeiDou",3], GQ:["QZSS",4], GI:["NavIC",5] };
 const SAT_SIG = {
@@ -1187,15 +1038,6 @@ async function pollSats() {
 }
 
 async function poll() {
-  /* Opt-in: while monitoring is active and the box is checked, skip the
-     /api/status request entirely so the page issues only /api/health. */
-  const cb = $("monPauseStatus");
-  if (monTimer !== null && cb && cb.checked) {
-    const pill = $("hdrStatus");
-    if (pill) pill.className = "status-pill warn";
-    setText("hdrStatusText", "STATUS POLL PAUSED");
-    return;
-  }
   try {
     const r = await fetch("/api/status", { cache: "no-store" });
     if (!r.ok) throw new Error("HTTP " + r.status);
@@ -1213,6 +1055,8 @@ poll();
 setInterval(poll, 5000);
 pollSats();
 setInterval(pollSats, 5000);
+pollClients();
+setInterval(pollClients, 5000);
 </script>
 </body>
 </html>

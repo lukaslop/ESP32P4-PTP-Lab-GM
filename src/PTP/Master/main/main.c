@@ -607,6 +607,8 @@ typedef struct
 {
     uint8_t clock_id[8];
     int64_t last_seen_ms;
+    int64_t first_seen_ms;
+    uint32_t requests; /* Delay_Req count */
 } slave_track_t;
 
 /* ─── Delay_Resp work item ───
@@ -762,73 +764,6 @@ static char g_host_line2[24];
 static uint16_t g_sync_seq = 0;
 static uint16_t g_announce_seq = 0;
 
-/* ─── Sync-interval jitter instrumentation (read by web /api/health) ───
- * Records the spacing between consecutive Sync HW TX timestamps in a small
- * ring. The web layer computes min/max/mean/peak-to-peak on demand. Nominal
- * spacing is the Sync interval (1000 ms); spacing that widens or scatters
- * under load is the signature of ptp_tx_task being starved by the receive /
- * Delay_Resp path — the exact thing a flood test is looking for. */
-#define SYNC_IVL_WIN 64
-static int64_t g_sync_ivl_us[SYNC_IVL_WIN] = {0};
-static uint32_t g_sync_ivl_head = 0;  /* next write index */
-static uint32_t g_sync_ivl_count = 0; /* total intervals recorded (lifetime) */
-static int64_t g_sync_prev_tx_ns = 0; /* previous Sync TX timestamp, ns */
-static portMUX_TYPE g_sync_ivl_mux = portMUX_INITIALIZER_UNLOCKED;
-
-/* Called once per Sync, with that Sync's HW TX timestamp. */
-static void ptp_sync_jitter_note(const struct timespec *tx)
-{
-    int64_t now_ns = (int64_t)tx->tv_sec * 1000000000LL + tx->tv_nsec;
-    portENTER_CRITICAL(&g_sync_ivl_mux);
-    if (g_sync_prev_tx_ns != 0)
-    {
-        g_sync_ivl_us[g_sync_ivl_head] = (now_ns - g_sync_prev_tx_ns) / 1000;
-        g_sync_ivl_head = (g_sync_ivl_head + 1) % SYNC_IVL_WIN;
-        g_sync_ivl_count++;
-    }
-    g_sync_prev_tx_ns = now_ns;
-    portEXIT_CRITICAL(&g_sync_ivl_mux);
-}
-
-/* Snapshot stats over the last min(count, SYNC_IVL_WIN) intervals (µs).
- * Returns lifetime interval count; *out_window is how many samples the
- * min/max/mean/last reflect. Called from the web layer (same TU). */
-static uint32_t ptp_sync_jitter_stats(int64_t *out_min, int64_t *out_max,
-                                      int64_t *out_mean, int64_t *out_last,
-                                      uint32_t *out_window)
-{
-    int64_t local[SYNC_IVL_WIN];
-    uint32_t count, head, n;
-    portENTER_CRITICAL(&g_sync_ivl_mux);
-    count = g_sync_ivl_count;
-    head = g_sync_ivl_head;
-    memcpy(local, g_sync_ivl_us, sizeof(local));
-    portEXIT_CRITICAL(&g_sync_ivl_mux);
-
-    n = (count < SYNC_IVL_WIN) ? count : SYNC_IVL_WIN;
-    if (n == 0)
-    {
-        *out_min = *out_max = *out_mean = *out_last = 0;
-        *out_window = 0;
-        return 0;
-    }
-    int64_t mn = INT64_MAX, mx = INT64_MIN, sum = 0;
-    for (uint32_t i = 0; i < n; i++)
-    {
-        int64_t v = local[(head + SYNC_IVL_WIN - 1 - i) % SYNC_IVL_WIN];
-        if (v < mn)
-            mn = v;
-        if (v > mx)
-            mx = v;
-        sum += v;
-    }
-    *out_min = mn;
-    *out_max = mx;
-    *out_mean = sum / (int64_t)n;
-    *out_last = local[(head + SYNC_IVL_WIN - 1) % SYNC_IVL_WIN];
-    *out_window = n;
-    return count;
-}
 
 /* ─── GNSS time + PPS edge state ─── */
 static volatile uint64_t g_last_pps_phc_ns = 0;
@@ -1056,6 +991,27 @@ static portMUX_TYPE g_slaves_spinlock = portMUX_INITIALIZER_UNLOCKED;
 static QueueHandle_t g_delay_resp_q = NULL;
 static SemaphoreHandle_t g_l2tap_tx_mtx = NULL;
 static _Atomic uint32_t g_delay_resp_drops = 0;
+
+/* ─── Operational counters (web status page) ─── */
+static _Atomic uint32_t g_ptp_sync_tx = 0;        /* Sync (+Follow_Up) sent */
+static _Atomic uint32_t g_ptp_announce_tx = 0;    /* Announce sent */
+static _Atomic uint32_t g_ptp_delay_req_rx = 0;   /* Delay_Req received */
+static _Atomic uint32_t g_ptp_delay_resp_tx = 0;  /* Delay_Resp sent */
+static _Atomic uint32_t g_ptp_txts_fallback = 0;  /* Sync without HW TX timestamp */
+
+/* Lock history, maintained by led_set_state() (every servo state change
+ * goes through it). */
+static portMUX_TYPE g_lockhist_lock = portMUX_INITIALIZER_UNLOCKED;
+static int64_t g_state_since_ms = 0;     /* esp_timer ms of the last state change */
+static int64_t g_locked_total_ms = 0;    /* completed LOCKED intervals */
+static uint32_t g_lock_count = 0;        /* transitions into LOCKED */
+static uint32_t g_lock_losses = 0;       /* transitions out of LOCKED */
+static uint32_t g_holdover_events = 0;   /* transitions into HOLDOVER */
+static int64_t g_last_lock_loss_ms = 0;  /* esp_timer ms, 0 = never */
+
+/* GNSS fix geometry from GSA (x100, 0 = unknown) */
+static volatile uint16_t g_gnss_pdop_x100 = 0, g_gnss_hdop_x100 = 0, g_gnss_vdop_x100 = 0;
+static volatile uint8_t g_gnss_fix_mode = 0; /* GSA: 1 none, 2 2D, 3 3D */
 #define DELAY_RESP_Q_DEPTH 64
 
 /* ─── LED status ─── */
@@ -1202,40 +1158,11 @@ void led_start(void);
  * directly with task_reg_add(). Unknown names resolve to JSON null — never
  * an invented number.
  * ═════════════════════════════════════════════════════════════════════════ */
-#define TASK_REG_MAX 24
-typedef struct
-{
-    char name[configMAX_TASK_NAME_LEN];
-    uint32_t stack_bytes;
-} task_reg_t;
-static task_reg_t g_task_reg[TASK_REG_MAX];
-static _Atomic uint32_t g_task_reg_n = 0;
-
-static void task_reg_add(const char *name, uint32_t stack_bytes)
-{
-    uint32_t i = atomic_load(&g_task_reg_n);
-    if (i >= TASK_REG_MAX)
-        return;
-    strlcpy(g_task_reg[i].name, name, sizeof(g_task_reg[i].name));
-    g_task_reg[i].stack_bytes = stack_bytes;
-    atomic_store(&g_task_reg_n, i + 1); /* publish after the entry is written */
-}
-
 static BaseType_t task_create_tracked(TaskFunction_t fn, const char *name,
                                       uint32_t stack_bytes, void *arg,
                                       UBaseType_t prio, TaskHandle_t *out)
 {
-    task_reg_add(name, stack_bytes);
     return xTaskCreate(fn, name, stack_bytes, arg, prio, out);
-}
-
-static long task_reg_lookup(const char *name) /* -1 => unknown => JSON null */
-{
-    uint32_t n = atomic_load(&g_task_reg_n);
-    for (uint32_t i = 0; i < n; i++)
-        if (strcmp(g_task_reg[i].name, name) == 0)
-            return (long)g_task_reg[i].stack_bytes;
-    return -1;
 }
 
 /* ═════════════════════════════════════════════════════════════════════════
@@ -1814,6 +1741,7 @@ static void slave_track_seen(const uint8_t *clock_id)
         {
             /* Existing slave — refresh */
             g_slaves[i].last_seen_ms = now_ms;
+            g_slaves[i].requests++;
             portEXIT_CRITICAL(&g_slaves_spinlock);
             return;
         }
@@ -1832,6 +1760,8 @@ static void slave_track_seen(const uint8_t *clock_id)
     int slot = (free_slot >= 0) ? free_slot : oldest_slot;
     memcpy(g_slaves[slot].clock_id, clock_id, 8);
     g_slaves[slot].last_seen_ms = now_ms;
+    g_slaves[slot].first_seen_ms = now_ms;
+    g_slaves[slot].requests = 1;
 
     portEXIT_CRITICAL(&g_slaves_spinlock);
 }
@@ -1877,6 +1807,7 @@ static void enqueue_delay_req(const uint8_t *ptp_payload, size_t len,
         return;
     const ptp_delay_req_msg_t *req = (const ptp_delay_req_msg_t *)ptp_payload;
 
+    atomic_fetch_add(&g_ptp_delay_req_rx, 1);
     delay_resp_job_t job;
     job.rx_hw_ts = *rx_hw_ts;
     job.req_port_id = req->hdr.source_port_id; /* packed-struct copy */
@@ -1952,6 +1883,8 @@ static void delay_resp_task(void *arg)
         int ret = l2tap_send_ptp(&resp, sizeof(resp), NULL);
         if (ret <= 0)
             ESP_LOGW("PTP_TX", "DELAY_RESP send failed: ret=%d errno=%d", ret, errno);
+        else
+            atomic_fetch_add(&g_ptp_delay_resp_tx, 1);
     }
 }
 
@@ -1971,6 +1904,7 @@ static void send_sync_and_followup(void)
     int ret = l2tap_send_ptp(&sync, sizeof(sync), &t1);
     if (ret <= 0)
         return;
+    atomic_fetch_add(&g_ptp_sync_tx, 1);
 
     bool used_fallback = false;
     if (t1.tv_sec == 0 && t1.tv_nsec == 0)
@@ -1982,6 +1916,7 @@ static void send_sync_and_followup(void)
                  seq);
         emac_get_time(&t1);
         used_fallback = true;
+        atomic_fetch_add(&g_ptp_txts_fallback, 1);
     }
 
     /* NOTE: a TX_TS diagnostic log used to live here. Removed: it ran
@@ -1990,9 +1925,6 @@ static void send_sync_and_followup(void)
      * This widened FU latency seen by slaves and added timing jitter.
      * Use ESP_LOGD if you need it back during bring-up. */
     (void)used_fallback;
-
-    /* Record on-wire Sync spacing for the web /api/health dashboard. */
-    ptp_sync_jitter_note(&t1);
 
     ptp_sync_msg_t fu = {0};
     build_ptp_header(&fu.hdr, PTP_MSG_FOLLOW_UP, sizeof(ptp_sync_msg_t),
@@ -2066,7 +1998,8 @@ static void send_announce(void)
 
     memcpy(ann.grandmaster_identity, g_clock_id, 8);
 
-    l2tap_send_ptp(&ann, sizeof(ann), NULL);
+    if (l2tap_send_ptp(&ann, sizeof(ann), NULL) > 0)
+        atomic_fetch_add(&g_ptp_announce_tx, 1);
 
     /* Publish the dataset just placed on the wire for bmca.local (MASTER
      * case) — one atomic_store, no seqlock: this is the only writer and the
@@ -2693,6 +2626,17 @@ static bool parse_gsa(const char *line)
             prn_set(new_set, prn);
             used++;
         }
+    }
+
+    /* Fix mode and DOP (identical in every GSA of a cycle). */
+    if (nf > 17)
+    {
+        int mode = atoi(f[2]);
+        if (mode >= 1 && mode <= 3)
+            g_gnss_fix_mode = (uint8_t)mode;
+        if (f[15][0]) g_gnss_pdop_x100 = (uint16_t)(strtof(f[15], NULL) * 100.0f + 0.5f);
+        if (f[16][0]) g_gnss_hdop_x100 = (uint16_t)(strtof(f[16], NULL) * 100.0f + 0.5f);
+        if (f[17][0]) g_gnss_vdop_x100 = (uint16_t)(strtof(f[17], NULL) * 100.0f + 0.5f);
     }
 
     /* Satellite table "used" flags. Constellation: from the talker, or for
@@ -4890,7 +4834,23 @@ static void watchdog_task(void *arg)
 // Public API: any task/ISR-safe context can call this.
 void led_set_state(led_state_t new_state)
 {
-    atomic_store(&s_led_state, new_state);
+    led_state_t old = atomic_exchange(&s_led_state, new_state);
+    if (old == new_state)
+        return;
+    int64_t now_ms = esp_timer_get_time() / 1000;
+    portENTER_CRITICAL(&g_lockhist_lock);
+    if (old == LED_STATE_LOCKED)
+    {
+        g_locked_total_ms += now_ms - g_state_since_ms;
+        g_lock_losses++;
+        g_last_lock_loss_ms = now_ms;
+    }
+    if (new_state == LED_STATE_LOCKED)
+        g_lock_count++;
+    if (new_state == LED_STATE_HOLDOVER)
+        g_holdover_events++;
+    g_state_since_ms = now_ms;
+    portEXIT_CRITICAL(&g_lockhist_lock);
 }
 
 static void led_write(bool on)
@@ -6532,11 +6492,6 @@ void app_main(void)
 
     /* NTP server (UDP 123), below every timing task — see ntp_server.h */
     ntp_server_start();
-
-    /* This task ("main") and the httpd task started below never go through
-     * task_create_tracked — register their stack sizes directly so the
-     * dashboard's task table doesn't show them with a null stack. */
-    task_reg_add("main", CONFIG_ESP_MAIN_TASK_STACK_SIZE);
 
     ESP_LOGI("MAIN", "All tasks launched. Waiting for Ethernet link...");
 

@@ -148,20 +148,6 @@ static const char *web_state_str(led_state_t s)
     }
 }
 
-/* Lookup table to expose a logical CPU core per task. ESP-IDF exposes
- * xTaskGetCoreID() on multi-core targets; on single-core (or when the
- * task has no affinity) we report -1. */
-static int web_task_core(TaskHandle_t h)
-{
-#if (CONFIG_FREERTOS_NUMBER_OF_CORES > 1) || (defined(configNUM_CORES) && (configNUM_CORES > 1))
-    BaseType_t c = xTaskGetCoreID(h);
-    if (c == tskNO_AFFINITY) return -1;
-    return (int)c;
-#else
-    (void)h;
-    return 0;
-#endif
-}
 
 /* ----------------------------------------------------------------------------
  *  web_append_bmca  --  shared "bmca":{...} JSON fragment
@@ -425,19 +411,6 @@ static esp_err_t status_handler(httpd_req_t *req)
     if (gnss_age > 99999) gnss_age = 99999;
     bool gnss_fix = (gnss_age < 3) && gnss_valid;
 
-    /* ---------- FreeRTOS task table ---------- */
-    /* uxTaskGetSystemState fills an array of TaskStatus_t; we allocate room
-     * for the current number of tasks. */
-    UBaseType_t n_tasks = uxTaskGetNumberOfTasks();
-    /* clamp for safety */
-    if (n_tasks > 40) n_tasks = 40;
-    TaskStatus_t *tarr = (TaskStatus_t *)calloc(n_tasks, sizeof(TaskStatus_t));
-    UBaseType_t got = 0;
-    if (tarr)
-    {
-        got = uxTaskGetSystemState(tarr, n_tasks, NULL);
-    }
-
     /* ---------- build JSON ---------- */
     /* config (~0.7 KB) + bmca (up to ~1.8 KB with 8 events) push the worst
      * case well past the old 8 KB. */
@@ -445,7 +418,6 @@ static esp_err_t status_handler(httpd_req_t *req)
     char *buf = (char *)malloc(BUF_SZ);
     if (!buf)
     {
-        free(tarr);
         httpd_resp_send_500(req);
         return ESP_FAIL;
     }
@@ -637,36 +609,41 @@ static esp_err_t status_handler(httpd_req_t *req)
 
     off = web_append(buf, BUF_SZ, off, "%s,", g_config_json);
 
-    off = web_append(buf, BUF_SZ, off, "\"tasks\":[");
+    /* PTP traffic */
+    off = web_append(buf, BUF_SZ, off,
+        "\"ptp_traffic\":{\"sync_tx\":%" PRIu32 ",\"announce_tx\":%" PRIu32
+        ",\"delay_req_rx\":%" PRIu32 ",\"delay_resp_tx\":%" PRIu32
+        ",\"delay_resp_drops\":%" PRIu32 ",\"txts_fallbacks\":%" PRIu32 "},",
+        atomic_load(&g_ptp_sync_tx), atomic_load(&g_ptp_announce_tx),
+        atomic_load(&g_ptp_delay_req_rx), atomic_load(&g_ptp_delay_resp_tx),
+        atomic_load(&g_delay_resp_drops), atomic_load(&g_ptp_txts_fallback));
 
-    /* Append task array */
-    bool first = true;
-    for (UBaseType_t i = 0; i < got && off < BUF_SZ - 200; i++)
+    /* Lock history */
     {
-        const TaskStatus_t *t = &tarr[i];
-        /* high-water mark is reported in StackType_t units; convert to bytes */
-        uint32_t hwm_bytes = (uint32_t)t->usStackHighWaterMark * sizeof(StackType_t);
-        const char *name = t->pcTaskName ? t->pcTaskName : "?";
-        long stack_bytes = task_reg_lookup(name); /* -1 => unknown => JSON null */
-
-        int core = web_task_core(t->xHandle);
-
+        portENTER_CRITICAL(&g_lockhist_lock);
+        int64_t locked_ms = g_locked_total_ms;
+        if (st == LED_STATE_LOCKED)
+            locked_ms += now_ms - g_state_since_ms;
+        uint32_t locks = g_lock_count, losses = g_lock_losses, hos = g_holdover_events;
+        int64_t last_loss = g_last_lock_loss_ms;
+        portEXIT_CRITICAL(&g_lockhist_lock);
+        double pct = uptime_ms > 0 ? (100.0 * (double)locked_ms / (double)uptime_ms) : 0.0;
         off = web_append(buf, BUF_SZ, off,
-            "%s{\"name\":\"%s\",\"priority\":%u,\"stack_bytes\":",
-            first ? "" : ",", name, (unsigned)t->uxCurrentPriority);
-        if (stack_bytes >= 0)
-            off = web_append(buf, BUF_SZ, off, "%ld", stack_bytes);
+            "\"lock_hist\":{\"locks\":%" PRIu32 ",\"lock_losses\":%" PRIu32
+            ",\"holdovers\":%" PRIu32 ",\"locked_pct\":%.2f,\"last_loss_ago_s\":",
+            locks, losses, hos, pct);
+        if (last_loss)
+            off = web_append(buf, BUF_SZ, off, "%lld},", (long long)((now_ms - last_loss) / 1000));
         else
-            off = web_append(buf, BUF_SZ, off, "null");
-        off = web_append(buf, BUF_SZ, off,
-            ",\"hwm_bytes\":%" PRIu32 ",\"core\":%d}",
-            hwm_bytes, core);
-        first = false;
+            off = web_append(buf, BUF_SZ, off, "null},");
     }
 
-    off = web_append(buf, BUF_SZ, off, "]}");
+    /* GNSS fix geometry */
+    off = web_append(buf, BUF_SZ, off,
+        "\"gnss_geom\":{\"fix_mode\":%u,\"pdop\":%.2f,\"hdop\":%.2f,\"vdop\":%.2f}}",
+        (unsigned)g_gnss_fix_mode, g_gnss_pdop_x100 / 100.0, g_gnss_hdop_x100 / 100.0,
+        g_gnss_vdop_x100 / 100.0);
 
-    free(tarr);
 
     /* web_append() saturates `off` at BUF_SZ-1 on truncation. Never send a
      * truncated (invalid) JSON document. */
@@ -736,6 +713,71 @@ static esp_err_t sats_handler(httpd_req_t *req)
     off = web_append(buf, BUF_SZ, off, "],\"age_ms\":%lld}",
                      newest ? (long long)(now_ms - newest) : -1LL);
     free(snap);
+
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-cache, no-store, must-revalidate");
+    esp_err_t r = httpd_resp_send(req, buf, off);
+    free(buf);
+    return r;
+}
+
+/* ----------------------------------------------------------------------------
+ *  GET /api/clients  --  PTP clients (by Delay_Req) and NTP clients
+ *
+ *  {"ptp":[{"id":"xxxxxxfffexxxxxx","req":N,"first_s":S,"last_s":S},...],
+ *   "ntp":[{"ip":"a.b.c.d","req":N,"last_s":S},...]}
+ *  first_s/last_s = seconds ago. Entries older than the respective
+ *  timeout are omitted.
+ * --------------------------------------------------------------------------- */
+static esp_err_t clients_handler(httpd_req_t *req)
+{
+    slave_track_t ptp[SLAVE_TRACK_MAX];
+    ntp_client_t ntp[NTP_CLIENT_TRACK_MAX];
+    portENTER_CRITICAL(&g_slaves_spinlock);
+    memcpy(ptp, g_slaves, sizeof(ptp));
+    portEXIT_CRITICAL(&g_slaves_spinlock);
+    portENTER_CRITICAL(&g_ntp_lock);
+    memcpy(ntp, g_ntp_clients, sizeof(ntp));
+    portEXIT_CRITICAL(&g_ntp_lock);
+
+    const size_t BUF_SZ = 128 + SLAVE_TRACK_MAX * 96 + NTP_CLIENT_TRACK_MAX * 72;
+    char *buf = (char *)malloc(BUF_SZ);
+    if (!buf)
+    {
+        httpd_resp_send_500(req);
+        return ESP_FAIL;
+    }
+    int64_t now_ms = esp_timer_get_time() / 1000;
+    size_t off = web_append(buf, BUF_SZ, 0, "{\"ptp\":[");
+    bool first = true;
+    for (int i = 0; i < SLAVE_TRACK_MAX; i++)
+    {
+        const slave_track_t *s = &ptp[i];
+        if (s->last_seen_ms == 0 || now_ms - s->last_seen_ms >= SLAVE_TIMEOUT_MS)
+            continue;
+        off = web_append(buf, BUF_SZ, off,
+            "%s{\"id\":\"%02x%02x%02x%02x%02x%02x%02x%02x\",\"req\":%" PRIu32
+            ",\"first_s\":%lld,\"last_s\":%lld}",
+            first ? "" : ",", s->clock_id[0], s->clock_id[1], s->clock_id[2], s->clock_id[3],
+            s->clock_id[4], s->clock_id[5], s->clock_id[6], s->clock_id[7], s->requests,
+            (long long)((now_ms - s->first_seen_ms) / 1000), (long long)((now_ms - s->last_seen_ms) / 1000));
+        first = false;
+    }
+    off = web_append(buf, BUF_SZ, off, "],\"ntp\":[");
+    first = true;
+    for (int i = 0; i < NTP_CLIENT_TRACK_MAX; i++)
+    {
+        const ntp_client_t *c = &ntp[i];
+        if (c->ip == 0 || now_ms - c->last_seen_ms >= NTP_CLIENT_TIMEOUT_MS)
+            continue;
+        const uint8_t *b = (const uint8_t *)&c->ip;
+        off = web_append(buf, BUF_SZ, off,
+            "%s{\"ip\":\"%u.%u.%u.%u\",\"req\":%" PRIu32 ",\"last_s\":%lld}",
+            first ? "" : ",", b[0], b[1], b[2], b[3], c->requests,
+            (long long)((now_ms - c->last_seen_ms) / 1000));
+        first = false;
+    }
+    off = web_append(buf, BUF_SZ, off, "]}");
 
     httpd_resp_set_type(req, "application/json");
     httpd_resp_set_hdr(req, "Cache-Control", "no-cache, no-store, must-revalidate");
@@ -867,155 +909,6 @@ static esp_err_t bmca_priority_handler(httpd_req_t *req)
     return httpd_resp_send(req, resp, n);
 }
 
-/* ----------------------------------------------------------------------------
- *  GET /api/health  --  lightweight JSON for load / soak monitoring
- *
- *  Surfaces the four things a flood or multi-hour soak needs to watch:
- *    - heap: free / minimum-ever-free / largest-free-block (catches the
- *      "no mem for receive buffer" RX-descriptor exhaustion drift)
- *    - sync_jitter: spacing of consecutive Sync HW TX timestamps, in µs
- *      (widening/scattering = ptp_tx_task starved under Delay_Req load)
- *    - per-task cpu_pct: INSTANTANEOUS share of CPU since the previous poll
- *      (watch ptp_rx climb), plus stack_hwm per task
- *    - rx_task: a convenience block pulling ptp_rx's stack_hwm + cpu_pct out
- *
- *  Kept separate from /api/status so it stays cheap to poll at 1 Hz and never
- *  perturbs the status page. cpu_pct requires CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS
- *  (and CONFIG_FREERTOS_USE_TRACE_FACILITY, already on); if stats are off,
- *  "runtime_stats":false and every cpu_pct is null — all other fields still work.
- * --------------------------------------------------------------------------- */
-#if (configGENERATE_RUN_TIME_STATS == 1)
-/* Previous per-task run-time counters, so we report instantaneous CPU% (share
- * of CPU time since the last poll) rather than a lifetime average that barely
- * moves. Keyed by task handle; stale entries from exited tasks are harmless.
- * The 32-bit counters wrap (~tens of minutes), but unsigned subtraction yields
- * the correct delta across a single wrap, which 1 Hz polling never exceeds. */
-typedef struct { TaskHandle_t h; uint32_t prev_run; } web_cpu_prev_t;
-static web_cpu_prev_t s_cpu_prev[48];
-static uint32_t s_cpu_prev_n = 0;
-static uint32_t s_cpu_prev_total = 0;
-
-static uint32_t *web_cpu_slot(TaskHandle_t h)
-{
-    for (uint32_t i = 0; i < s_cpu_prev_n; i++)
-        if (s_cpu_prev[i].h == h) return &s_cpu_prev[i].prev_run;
-    if (s_cpu_prev_n < (sizeof(s_cpu_prev) / sizeof(s_cpu_prev[0])))
-    {
-        s_cpu_prev[s_cpu_prev_n].h = h;
-        s_cpu_prev[s_cpu_prev_n].prev_run = 0;
-        return &s_cpu_prev[s_cpu_prev_n++].prev_run;
-    }
-    return NULL;
-}
-#endif
-
-static esp_err_t health_handler(httpd_req_t *req)
-{
-    int64_t now_ms   = esp_timer_get_time() / 1000;
-    int64_t uptime_s = (now_ms - g_boot_time_ms) / 1000;
-
-    size_t heap_free = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
-    size_t heap_min  = heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL);
-    size_t heap_lfb  = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
-
-    /* Sync-interval jitter (µs), measured in main.c at the Sync TX path. */
-    int64_t sj_min, sj_max, sj_mean, sj_last;
-    uint32_t sj_win;
-    uint32_t sj_count = ptp_sync_jitter_stats(&sj_min, &sj_max, &sj_mean, &sj_last, &sj_win);
-
-    /* FreeRTOS task table (+ total run time for CPU%). */
-    UBaseType_t n_tasks = uxTaskGetNumberOfTasks();
-    if (n_tasks > 40) n_tasks = 40;
-    TaskStatus_t *tarr = (TaskStatus_t *)calloc(n_tasks, sizeof(TaskStatus_t));
-    UBaseType_t got = 0;
-    uint32_t total_run = 0;
-    if (tarr)
-        got = uxTaskGetSystemState(tarr, n_tasks, &total_run);
-
-#if (configGENERATE_RUN_TIME_STATS == 1)
-    uint32_t dtotal = total_run - s_cpu_prev_total;       /* unsigned: wrap-safe */
-    bool have_cpu = (s_cpu_prev_total != 0) && (dtotal != 0);
-#else
-    bool have_cpu = false;
-    (void)total_run;
-#endif
-
-    const size_t BUF_SZ = 6144;
-    char *buf = (char *)malloc(BUF_SZ);
-    if (!buf)
-    {
-        free(tarr);
-        httpd_resp_send_500(req);
-        return ESP_FAIL;
-    }
-    size_t off = 0;
-
-    uint32_t rx_hwm = 0;
-    double   rx_cpu = -1.0;
-
-    off = web_append(buf, BUF_SZ, off,
-        "{"
-        "\"uptime_s\":%lld,"
-        "\"runtime_stats\":%s,"
-        "\"heap\":{\"free\":%u,\"min\":%u,\"lfb\":%u},"
-        "\"sync_jitter\":{\"nominal_us\":1000000,\"window\":%" PRIu32 ",\"count\":%" PRIu32 ","
-            "\"last_us\":%lld,\"min_us\":%lld,\"max_us\":%lld,\"mean_us\":%lld,\"p2p_us\":%lld},"
-        "\"tasks\":[",
-        (long long)uptime_s,
-        have_cpu ? "true" : "false",
-        (unsigned)heap_free, (unsigned)heap_min, (unsigned)heap_lfb,
-        sj_win, sj_count,
-        (long long)sj_last, (long long)sj_min, (long long)sj_max, (long long)sj_mean,
-        (long long)(sj_win ? (sj_max - sj_min) : 0));
-
-    bool first = true;
-    for (UBaseType_t i = 0; i < got && off < BUF_SZ - 160; i++)
-    {
-        const TaskStatus_t *t = &tarr[i];
-        const char *name = t->pcTaskName ? t->pcTaskName : "?";
-        uint32_t hwm_bytes = (uint32_t)t->usStackHighWaterMark * sizeof(StackType_t);
-
-        double cpu = -1.0;
-#if (configGENERATE_RUN_TIME_STATS == 1)
-        uint32_t *prev = web_cpu_slot(t->xHandle);
-        if (prev)
-        {
-            uint32_t drun = (uint32_t)t->ulRunTimeCounter - *prev; /* wrap-safe */
-            if (have_cpu) cpu = (100.0 * (double)drun) / (double)dtotal;
-            *prev = (uint32_t)t->ulRunTimeCounter;
-        }
-#endif
-        if (!strcmp(name, "ptp_rx")) { rx_hwm = hwm_bytes; rx_cpu = cpu; }
-
-        if (cpu < 0.0)
-            off = web_append(buf, BUF_SZ, off,
-                "%s{\"name\":\"%s\",\"prio\":%u,\"stack_hwm\":%" PRIu32 ",\"cpu_pct\":null}",
-                first ? "" : ",", name, (unsigned)t->uxCurrentPriority, hwm_bytes);
-        else
-            off = web_append(buf, BUF_SZ, off,
-                "%s{\"name\":\"%s\",\"prio\":%u,\"stack_hwm\":%" PRIu32 ",\"cpu_pct\":%.1f}",
-                first ? "" : ",", name, (unsigned)t->uxCurrentPriority, hwm_bytes, cpu);
-        first = false;
-    }
-
-#if (configGENERATE_RUN_TIME_STATS == 1)
-    s_cpu_prev_total = total_run;
-#endif
-
-    off = web_append(buf, BUF_SZ, off,
-        "],\"rx_task\":{\"stack_size\":8192,\"stack_hwm\":%" PRIu32 ",", rx_hwm);
-    if (rx_cpu < 0.0)
-        off = web_append(buf, BUF_SZ, off, "\"cpu_pct\":null}}");
-    else
-        off = web_append(buf, BUF_SZ, off, "\"cpu_pct\":%.1f}}", rx_cpu);
-
-    free(tarr);
-    httpd_resp_set_type(req, "application/json");
-    httpd_resp_set_hdr(req, "Cache-Control", "no-cache, no-store, must-revalidate");
-    esp_err_t r = httpd_resp_send(req, buf, off);
-    free(buf);
-    return r;
-}
 
 /* ----------------------------------------------------------------------------
  *  GET /ota  --  serves the embedded OTA upload page
@@ -1098,7 +991,7 @@ static httpd_handle_t web_server_start(void)
     config.server_port      = 80;
     config.ctrl_port        = 32768;        /* default; explicit for clarity */
     config.max_open_sockets = 4;            /* page + a few XHRs */
-    config.max_uri_handlers = 12;           /* OTA routes + /api/bmca + /api/bmca/priority + /api/reboot + /api/sats (10 used) */
+    config.max_uri_handlers = 12;           /* /, status, OTA x3, bmca x2, reboot, sats, clients (10 used) */
     config.stack_size       = 8192;         /* OTA needs slightly more stack */
     config.lru_purge_enable = true;
     config.recv_wait_timeout = 30;          /* OTA: large uploads can pause */
@@ -1108,7 +1001,6 @@ static httpd_handle_t web_server_start(void)
      * creates it internally); register its stack size directly so the
      * dashboard's task table shows a real stack_bytes instead of null. The
      * task name is "httpd" (esp_http_server's httpd_os_thread_create). */
-    task_reg_add("httpd", config.stack_size);
 
     ESP_LOGI(WEB_TAG, "Starting HTTP server on port %d", config.server_port);
     esp_err_t err = httpd_start(&server, &config);
@@ -1128,12 +1020,6 @@ static httpd_handle_t web_server_start(void)
         .uri      = "/api/status",
         .method   = HTTP_GET,
         .handler  = status_handler,
-        .user_ctx = NULL,
-    };
-    static const httpd_uri_t uri_health = {
-        .uri      = "/api/health",
-        .method   = HTTP_GET,
-        .handler  = health_handler,
         .user_ctx = NULL,
     };
     static const httpd_uri_t uri_ota_page = {
@@ -1175,7 +1061,6 @@ static httpd_handle_t web_server_start(void)
 
     httpd_register_uri_handler(server, &uri_root);
     httpd_register_uri_handler(server, &uri_status);
-    httpd_register_uri_handler(server, &uri_health);
     httpd_register_uri_handler(server, &uri_ota_page);
     httpd_register_uri_handler(server, &uri_ota_info);
     httpd_register_uri_handler(server, &uri_ota_upload);
@@ -1191,13 +1076,21 @@ static httpd_handle_t web_server_start(void)
     };
     httpd_register_uri_handler(server, &uri_sats);
 
+    static const httpd_uri_t uri_clients = {
+        .uri      = "/api/clients",
+        .method   = HTTP_GET,
+        .handler  = clients_handler,
+        .user_ctx = NULL,
+    };
+    httpd_register_uri_handler(server, &uri_clients);
+
     ESP_LOGI(WEB_TAG, "HTTP server ready -- open http://<device-ip>/ in a browser");
     ESP_LOGI(WEB_TAG, "  GET  /            -> status page");
     ESP_LOGI(WEB_TAG, "  POST /api/reboot  -> restart (OTA credentials)");
     ESP_LOGI(WEB_TAG, "  GET  /api/status  -> status JSON");
-    ESP_LOGI(WEB_TAG, "  GET  /api/health  -> load/soak health JSON (heap/cpu/stack/jitter)");
     ESP_LOGI(WEB_TAG, "  GET  /api/bmca    -> BMCA snapshot JSON (1 Hz poll)");
     ESP_LOGI(WEB_TAG, "  GET  /api/sats    -> satellites in view (GSV/GSA)");
+    ESP_LOGI(WEB_TAG, "  GET  /api/clients -> PTP and NTP clients");
     ESP_LOGI(WEB_TAG, "  POST /api/bmca/priority -> set priority1/priority2 (OTA auth)");
     ESP_LOGI(WEB_TAG, "  GET  /ota         -> OTA upload page");
     ESP_LOGI(WEB_TAG, "  GET  /api/ota/info-> OTA partition info JSON");
