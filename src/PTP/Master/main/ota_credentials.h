@@ -11,20 +11,14 @@
  *     flashing barrier and Basic Auth travels in cleartext on plain HTTP,
  *     so use ≥16 random characters. Longer is better.
  *
- *  2. Compute the Base64 of "user:password" (literal colon, no quotes):
+ *  2. Write it to src/PTP/Master/password.txt (gitignored), one line:
+ *     either just the password (user "admin") or "user:password".
  *
- *         echo -n "admin:correct-horse-battery-staple" | base64
- *
- *     PowerShell equivalent:
- *
- *         [Convert]::ToBase64String(
- *             [Text.Encoding]::UTF8.GetBytes("admin:correct-horse-battery-staple"))
- *
- *  3. Paste the resulting Base64 string into OTA_BASIC_AUTH_B64 below.
+ *  3. Rebuild. The build computes the Base64 itself (see below).
  *
  *  ─── SECURITY NOTES ──────────────────────────────────────────────────────
  *
- *  - ADD THIS FILE TO .gitignore. Commit a template with the sentinel.
+ *  - password.txt is gitignored; never commit a real credential.
  *  - Basic Auth over plain HTTP is sniffable on the wire. For real
  *    production, terminate TLS in front of the device, or move the OTA
  *    endpoint to a physically isolated management interface.
@@ -80,10 +74,17 @@
 #ifndef OTA_CREDENTIALS_H
 #define OTA_CREDENTIALS_H
 
-/* Base64("user:password"). The literal "REPLACE_ME" disables OTA entirely. */
-//#define OTA_BASIC_AUTH_B64  "REPLACE_ME"
-
-/* Default credentials admin:admin */
-#define OTA_BASIC_AUTH_B64  "YWRtaW46YWRtaW4="
+/* Base64("user:password"). The literal "REPLACE_ME" disables OTA entirely.
+ *
+ * The credential is NOT stored in this file. main/CMakeLists.txt reads
+ * <project>/password.txt (gitignored) at configure time and passes its
+ * Base64 as OTA_BASIC_AUTH_B64_FROM_FILE. The file holds one line, either
+ * "password" (user "admin") or "user:password". Without the file, network
+ * OTA is disabled and the build prints a warning. */
+#ifdef OTA_BASIC_AUTH_B64_FROM_FILE
+#define OTA_BASIC_AUTH_B64  OTA_BASIC_AUTH_B64_FROM_FILE
+#else
+#define OTA_BASIC_AUTH_B64  "REPLACE_ME"
+#endif
 
 #endif /* OTA_CREDENTIALS_H */

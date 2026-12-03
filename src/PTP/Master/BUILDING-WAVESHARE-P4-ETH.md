@@ -18,6 +18,13 @@ idf.py -p /dev/cu.usbmodem5C940406941 flash monitor
 - After changing `sdkconfig.defaults`, delete `sdkconfig` (and ideally `build/`)
   so the new defaults are applied.
 
+## OTA password
+
+Network OTA (`/api/ota`, `/ota` page) uses HTTP Basic Auth with the credential
+from `password.txt` in this directory (gitignored): one line, either the
+password (user `admin`) or `user:password`. Without the file the build warns
+and OTA is disabled, so don't OTA-flash such a build unless you have USB.
+
 ## Configuration
 
 `idf.py menuconfig` -> **PTP Grandmaster Configuration**

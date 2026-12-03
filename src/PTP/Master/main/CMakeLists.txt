@@ -22,3 +22,21 @@ if(CONFIG_PTP_G8275_2_ENABLE)
     # from the EMAC to lwIP by wrapping the L2TAP RX filter hook.
     target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=esp_vfs_l2tap_eth_filter_frame")
 endif()
+
+# OTA credential from <project>/password.txt (gitignored): one line,
+# "password" (user admin) or "user:password". See ota_credentials.h.
+set(OTA_PASSWORD_FILE "${PROJECT_DIR}/password.txt")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${OTA_PASSWORD_FILE}")
+if(EXISTS "${OTA_PASSWORD_FILE}")
+    execute_process(
+        COMMAND ${PYTHON} -c "import base64,sys; c=open(sys.argv[1]).read().strip(); c=c if ':' in c else 'admin:'+c; sys.stdout.write(base64.b64encode(c.encode()).decode())" "${OTA_PASSWORD_FILE}"
+        OUTPUT_VARIABLE OTA_AUTH_B64
+        RESULT_VARIABLE OTA_AUTH_RES)
+    if(NOT OTA_AUTH_RES EQUAL 0 OR OTA_AUTH_B64 STREQUAL "" OR OTA_AUTH_B64 STREQUAL "YWRtaW46")
+        message(FATAL_ERROR "Could not read an OTA credential from ${OTA_PASSWORD_FILE}")
+    endif()
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE "OTA_BASIC_AUTH_B64_FROM_FILE=\"${OTA_AUTH_B64}\"")
+else()
+    message(WARNING "${OTA_PASSWORD_FILE} not found: network OTA (/api/ota) is DISABLED in this build. "
+                    "Create it with the OTA password (or user:password) before flashing, or you will need USB to update.")
+endif()
