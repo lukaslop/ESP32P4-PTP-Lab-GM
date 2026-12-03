@@ -11,7 +11,7 @@ idf_component_register(
         # system runtime
         esp_system esp_timer freertos vfs
         # peripherals & display
-        driver u8g2 u8g2-hal-esp-idf
+        driver esp_driver_gpio esp_driver_uart u8g2 u8g2-hal-esp-idf
         # web
         esp_http_server
         # local components

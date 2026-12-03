@@ -1,3 +1,24 @@
+menu "PTP Grandmaster Configuration"
+    config PTP_DISPLAY_ENABLE
+        bool "Enable the I2C OLED display and screen-cycle button"
+        default n
+        help
+            Initialise the 128x64 OLED on I2C (SDA GPIO7, SCL GPIO8) and start
+            the display and button tasks. Disable when no display is attached.
+
+    choice PTP_DISPLAY_CONTROLLER
+        prompt "OLED controller"
+        depends on PTP_DISPLAY_ENABLE
+        default PTP_DISPLAY_SH1106
+        config PTP_DISPLAY_SH1106
+            bool "SH1106 (1.3\" modules)"
+        config PTP_DISPLAY_SSD1306
+            bool "SSD1306 (0.96\" modules)"
+        config PTP_DISPLAY_SSD1315
+            bool "SSD1315 (newer 0.96\" modules)"
+    endchoice
+endmenu
+
 menu "Example Configuration"
     config EXAMPLE_ETH_DEINIT_AFTER_S
         int "Stop and deinit Ethernet after elapsing number of secs"

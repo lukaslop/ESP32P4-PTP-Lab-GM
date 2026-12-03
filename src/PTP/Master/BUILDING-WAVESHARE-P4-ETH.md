@@ -1,0 +1,59 @@
+# Building the PTP Grandmaster for the Waveshare ESP32-P4-ETH
+
+Local notes for this checkout (ESP-IDF v6.1.1, ESP32-P4 rev v3.2).
+
+## Build and flash
+
+```sh
+source ~/.espressif/tools/activate_idf_v6.1.1.sh
+cd ~/Projects/esp32/GNSSTimeServer/src/PTP/Master
+idf.py set-target esp32p4        # only needed once / after deleting build/ or sdkconfig
+idf.py build
+idf.py -p /dev/cu.usbmodem5C940406941 flash monitor
+```
+
+- `monitor` shows the console log (exit with `Ctrl-]`).
+- If anything else holds the serial port (`screen`, `mpremote`), close it first:
+  `lsof | grep usbmodem`.
+- After changing `sdkconfig.defaults`, delete `sdkconfig` (and ideally `build/`)
+  so the new defaults are applied.
+
+## Configuration
+
+`idf.py menuconfig` -> **PTP Grandmaster Configuration**
+
+- `CONFIG_PTP_DISPLAY_ENABLE` (default **off**): 128x64 I2C OLED + screen button.
+  Turn on once the display is attached.
+- **OLED controller**: SH1106 (default, as in the original project), SSD1306
+  or SSD1315. The local `sdkconfig` currently has the display enabled with SSD1315.
+
+Other settings are `#define`s near the top of `main/main.c` (e.g. `PTP_DOMAIN`).
+
+## Wiring (Waveshare ESP32-P4-ETH header)
+
+| Function            | GPIO | Notes                                   |
+|---------------------|------|-----------------------------------------|
+| GNSS TX -> ESP RX   | 32   | UART1, 115200 baud                      |
+| GNSS RX <- ESP TX   | 33   |                                         |
+| GNSS PPS            | 20   |                                         |
+| Status LED          | 2    | active high                             |
+| PPS LED             | 3    | active high                             |
+| OLED SDA            | 7    | only with `CONFIG_PTP_DISPLAY_ENABLE`   |
+| OLED SCL            | 8    |                                         |
+| Screen button       | 4    | to GND (GPIO1 of the original board is not on this header) |
+
+Ethernet (on-board IP101, nothing to wire): MDC 31, MDIO 52, PHY reset 51,
+PHY address 1, 50 MHz RMII clock in on GPIO50.
+
+## Changes made for this board / IDF v6
+
+- `sdkconfig.defaults`: target ESP32-P4 rev >= v3.0 instead of the pre-v3 silicon.
+- `main/Kconfig.projbuild`: `PTP_DISPLAY_ENABLE` option; `main.c` skips OLED
+  init and display/button tasks when it is off.
+- `main/idf_component.yml`: IP101 PHY driver from the component registry
+  (moved out of ESP-IDF in v6.0).
+- `main/CMakeLists.txt`, `components/u8g2-hal-esp-idf/CMakeLists.txt`: explicit
+  `esp_driver_*` components (IDF v6 no longer pulls them in via `driver`).
+- `main/main.c`: `phc_ioctl()` shim — IDF 5.x PTP ioctls vs IDF 6.x
+  `esp_eth_mac_*_ptp_*()` functions (PTP clock uses digital rollover as in 5.x);
+  `MALLOC_CAP_TCM` -> `MALLOC_CAP_SPM`; button moved to GPIO4.

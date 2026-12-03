@@ -102,6 +102,11 @@
 #include "esp_netif.h"
 #include "esp_eth_mac.h"
 #include "esp_eth_mac_esp.h"
+#include "esp_idf_version.h"
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 0, 0)
+/* IDF v6.0 moved the IP101 PHY driver to the component registry. */
+#include "esp_eth_phy_ip101.h"
+#endif
 
 #include "esp_vfs_l2tap.h"
 #include "lwip/prot/ethernet.h"
@@ -397,7 +402,7 @@ _Static_assert(PTP_ANNOUNCE_DIV >= 1,
 #define PIN_SDA 7
 #define PIN_SCL 8
 
-#define DISPLAY_BUTTON_GPIO 1       // <-- set to your button pin
+#define DISPLAY_BUTTON_GPIO 4       // <-- set to your button pin (GPIO1 is not on the Waveshare ESP32-P4-ETH header)
 #define DISPLAY_BUTTON_ACTIVE_LOW 1 // 1 if button shorts to GND with pull-up
 
 #define DISPLAY_TASK_STACK 4096
@@ -664,6 +669,53 @@ static SemaphoreHandle_t g_link_down_sem = NULL; /* given by on_link_down, await
 static volatile bool g_static_applied = false;
 static int g_l2tap_fd = -1;
 static esp_eth_handle_t g_eth_hndl = NULL;
+static esp_eth_mac_t *g_eth_mac = NULL; /* needed by the IDF v6 PTP API */
+
+/* ─── PHC access shim ───
+ * IDF 5.x exposes the EMAC PTP clock through esp_eth_ioctl() commands
+ * (ETH_MAC_ESP_CMD_*_PTP_*). IDF 6.x replaced them with direct functions
+ * taking the MAC handle. All PHC access goes through phc_ioctl() so the rest
+ * of the code is version-agnostic. Same ISR-safety as before: the get path
+ * is a plain register read in both versions. */
+typedef enum {
+    PHC_CMD_ENABLE,   /* arg: bool *          */
+    PHC_CMD_SET_TIME, /* arg: eth_mac_time_t * */
+    PHC_CMD_GET_TIME, /* arg: eth_mac_time_t * */
+    PHC_CMD_ADJ_PPB,  /* arg: int32_t * — absolute ppb offset from base increment */
+} phc_cmd_t;
+
+static inline esp_err_t phc_ioctl(phc_cmd_t cmd, void *arg)
+{
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 0, 0)
+    switch (cmd) {
+    case PHC_CMD_ENABLE:
+        if (*(bool *)arg) {
+            /* IDF 5.x's PTP_ENABLE ioctl used digital rollover (subseconds
+             * register counts nanoseconds); keep that rather than the IDF 6
+             * default of binary rollover. */
+            eth_mac_ptp_config_t cfg = ETH_MAC_ESP_PTP_DEFAULT_CONFIG();
+            cfg.roll_type = ETH_PTP_DIGITAL_ROLLOVER;
+            return esp_eth_mac_ptp_enable(g_eth_mac, &cfg);
+        }
+        return esp_eth_mac_ptp_disable(g_eth_mac);
+    case PHC_CMD_SET_TIME:
+        return esp_eth_mac_set_ptp_time(g_eth_mac, (const eth_mac_time_t *)arg);
+    case PHC_CMD_GET_TIME:
+        return esp_eth_mac_get_ptp_time(g_eth_mac, (eth_mac_time_t *)arg);
+    case PHC_CMD_ADJ_PPB:
+        return esp_eth_mac_adj_ptp_time(g_eth_mac, *(int32_t *)arg);
+    }
+    return ESP_ERR_INVALID_ARG;
+#else
+    static const uint32_t map[] = {
+        [PHC_CMD_ENABLE] = ETH_MAC_ESP_CMD_PTP_ENABLE,
+        [PHC_CMD_SET_TIME] = ETH_MAC_ESP_CMD_S_PTP_TIME,
+        [PHC_CMD_GET_TIME] = ETH_MAC_ESP_CMD_G_PTP_TIME,
+        [PHC_CMD_ADJ_PPB] = ETH_MAC_ESP_CMD_ADJ_PTP_TIME,
+    };
+    return esp_eth_ioctl(g_eth_hndl, map[cmd], arg);
+#endif
+}
 static SemaphoreHandle_t g_eth_up_sem;
 static _Atomic bool g_link_up = false;
 static _Atomic bool g_l2tap_ready = false;
@@ -1101,8 +1153,9 @@ static bool phc_start_blocking(void);
 static bool timing_core_bringup(void);
 static void apply_static_ip(esp_netif_t *netif);
 
-static void display_task(void *arg);
-static void button_task(void *arg);
+/* unused when CONFIG_PTP_DISPLAY_ENABLE=n */
+__attribute__((unused)) static void display_task(void *arg);
+__attribute__((unused)) static void button_task(void *arg);
 static void render_screen_main(void);
 static void render_screen_servo(void);
 static void render_screen_gnss(void);
@@ -1349,14 +1402,14 @@ static IRAM_ATTR void emac_get_time(struct timespec *ts)
      * ETH_MAC_ESP_CMD_G_PTP_TIME path in IDF 5.5.4 reads PHC registers
      * directly via the HAL with no locks, so it's ISR-safe.
      */
-    esp_eth_ioctl(g_eth_hndl, ETH_MAC_ESP_CMD_G_PTP_TIME, &t1);
-    esp_eth_ioctl(g_eth_hndl, ETH_MAC_ESP_CMD_G_PTP_TIME, &t2);
+    phc_ioctl(PHC_CMD_GET_TIME, &t1);
+    phc_ioctl(PHC_CMD_GET_TIME, &t2);
 
     if (t2.seconds < t1.seconds ||
         (t2.seconds == t1.seconds && t2.nanoseconds < t1.nanoseconds))
     {
         eth_mac_time_t t3 = {0};
-        esp_eth_ioctl(g_eth_hndl, ETH_MAC_ESP_CMD_G_PTP_TIME, &t3);
+        phc_ioctl(PHC_CMD_GET_TIME, &t3);
         ts->tv_sec = t3.seconds;
         ts->tv_nsec = t3.nanoseconds;
         return;
@@ -2862,11 +2915,11 @@ static void pps_task(void *arg)
 /* All servo PHC writes go through this so they can be suppressed atomically
  * while watchdog_task is restarting the MAC on the other core. Returns false
  * if the write was skipped due to an in-progress restart. */
-static inline bool servo_phc_ioctl(uint32_t cmd, void *arg)
+static inline bool servo_phc_ioctl(phc_cmd_t cmd, void *arg)
 {
     if (atomic_load(&g_emac_restarting))
         return false;
-    esp_eth_ioctl(g_eth_hndl, cmd, arg);
+    phc_ioctl(cmd, arg);
     return true;
 }
 
@@ -2941,7 +2994,7 @@ static void servo_task(void *arg)
                 .seconds = (uint32_t)(fix_ns / 1000000000LL),
                 .nanoseconds = (uint32_t)(fix_ns % 1000000000LL),
             };
-            if (servo_phc_ioctl(ETH_MAC_ESP_CMD_S_PTP_TIME, &t_fix))
+            if (servo_phc_ioctl(PHC_CMD_SET_TIME, &t_fix))
             {
                 taskENTER_CRITICAL(&g_servo_spinlock);
                 g_phc_step_gen++;
@@ -3096,7 +3149,7 @@ static void servo_task(void *arg)
                 .nanoseconds = 0,
             };
 
-            servo_phc_ioctl(ETH_MAC_ESP_CMD_S_PTP_TIME, &t);
+            servo_phc_ioctl(PHC_CMD_SET_TIME, &t);
 
             /* The PHC now holds real time. Published under the spinlock that
              * pps_task (other core) uses; the seconds history starts over. */
@@ -3189,7 +3242,7 @@ static void servo_task(void *arg)
                         .nanoseconds = (uint32_t)(corrected_ns % 1000000000ULL),
                     };
 
-                    servo_phc_ioctl(ETH_MAC_ESP_CMD_S_PTP_TIME, &t);
+                    servo_phc_ioctl(PHC_CMD_SET_TIME, &t);
                     taskENTER_CRITICAL(&g_servo_spinlock);
                     g_phc_step_gen++;
                     taskEXIT_CRITICAL(&g_servo_spinlock);
@@ -3271,7 +3324,7 @@ static void servo_task(void *arg)
             g_freq_ppb = freq_sat;
 
             int32_t adj_acq_ppb = (int32_t)g_freq_ppb;
-            if (servo_phc_ioctl(ETH_MAC_ESP_CMD_ADJ_PTP_TIME, &adj_acq_ppb))
+            if (servo_phc_ioctl(PHC_CMD_ADJ_PPB, &adj_acq_ppb))
                 atomic_store(&g_freq_ppb_hw, adj_acq_ppb);
 
             acq_win[acq_win_i] = offset;
@@ -3333,7 +3386,7 @@ static void servo_task(void *arg)
                         if (g_freq_ppb < -SERVO_FREQ_LIMIT_PPB)
                             g_freq_ppb = -SERVO_FREQ_LIMIT_PPB;
                         adj_acq_ppb = (int32_t)g_freq_ppb;
-                        if (servo_phc_ioctl(ETH_MAC_ESP_CMD_ADJ_PTP_TIME, &adj_acq_ppb))
+                        if (servo_phc_ioctl(PHC_CMD_ADJ_PPB, &adj_acq_ppb))
                             atomic_store(&g_freq_ppb_hw, adj_acq_ppb);
                     }
                     ESP_LOGW("SERVO",
@@ -3408,7 +3461,7 @@ static void servo_task(void *arg)
                 {
                     g_freq_ppb = hold_ppb;
                     int32_t adj_h = (int32_t)g_freq_ppb;
-                    if (servo_phc_ioctl(ETH_MAC_ESP_CMD_ADJ_PTP_TIME, &adj_h))
+                    if (servo_phc_ioctl(PHC_CMD_ADJ_PPB, &adj_h))
                         atomic_store(&g_freq_ppb_hw, adj_h);
                 }
                 continue; /* free-run on the learned frequency; no phase steering */
@@ -3425,7 +3478,7 @@ static void servo_task(void *arg)
                     if (g_freq_ppb < -SERVO_FREQ_LIMIT_PPB)
                         g_freq_ppb = -SERVO_FREQ_LIMIT_PPB;
                     int32_t adj_end = (int32_t)g_freq_ppb;
-                    if (servo_phc_ioctl(ETH_MAC_ESP_CMD_ADJ_PTP_TIME, &adj_end))
+                    if (servo_phc_ioctl(PHC_CMD_ADJ_PPB, &adj_end))
                         atomic_store(&g_freq_ppb_hw, adj_end);
                     avg_reset();
                     median_filter_reset();
@@ -3515,7 +3568,7 @@ static void servo_task(void *arg)
                     if (g_freq_ppb < -SERVO_FREQ_LIMIT_PPB)
                         g_freq_ppb = -SERVO_FREQ_LIMIT_PPB;
                     int32_t adj_sl = (int32_t)g_freq_ppb;
-                    if (!servo_phc_ioctl(ETH_MAC_ESP_CMD_ADJ_PTP_TIME, &adj_sl))
+                    if (!servo_phc_ioctl(PHC_CMD_ADJ_PPB, &adj_sl))
                     {
                         realign_n = 0; /* EMAC restarting: try again */
                         continue;
@@ -3538,7 +3591,7 @@ static void servo_task(void *arg)
                         .seconds = (uint32_t)(now_ns / 1000000000LL),
                         .nanoseconds = (uint32_t)(now_ns % 1000000000LL),
                     };
-                    if (!servo_phc_ioctl(ETH_MAC_ESP_CMD_S_PTP_TIME, &t))
+                    if (!servo_phc_ioctl(PHC_CMD_SET_TIME, &t))
                     {
                         realign_n = 0; /* EMAC restarting: try again */
                         continue;
@@ -3562,7 +3615,7 @@ static void servo_task(void *arg)
                 if (g_freq_ppb < -SERVO_FREQ_LIMIT_PPB)
                     g_freq_ppb = -SERVO_FREQ_LIMIT_PPB;
                 int32_t adj_rl = (int32_t)g_freq_ppb;
-                if (servo_phc_ioctl(ETH_MAC_ESP_CMD_ADJ_PTP_TIME, &adj_rl))
+                if (servo_phc_ioctl(PHC_CMD_ADJ_PPB, &adj_rl))
                     atomic_store(&g_freq_ppb_hw, adj_rl);
                 ESP_LOGW("SERVO", "REALIGN after holdover: phase error %lld ns (spread %lld ns) -> %s, freq %.0f ppb",
                          (long long)err, (long long)(mx - mn), stepped ? "PHC stepped" : "no step", g_freq_ppb);
@@ -3708,7 +3761,7 @@ static void servo_task(void *arg)
                 g_freq_ppb = -SERVO_FREQ_LIMIT_PPB;
 
             int32_t adj_ppb = (int32_t)g_freq_ppb;
-            if (servo_phc_ioctl(ETH_MAC_ESP_CMD_ADJ_PTP_TIME, &adj_ppb))
+            if (servo_phc_ioctl(PHC_CMD_ADJ_PPB, &adj_ppb))
                 atomic_store(&g_freq_ppb_hw, adj_ppb);
 
             g_last_offset = offset;
@@ -4427,7 +4480,7 @@ static void emac_restart_preserve_phc(void)
 
         /* ── Step 4: Re-enable PTP ── */
         bool ptp_en = true;
-        esp_eth_ioctl(g_eth_hndl, ETH_MAC_ESP_CMD_PTP_ENABLE, &ptp_en);
+        phc_ioctl(PHC_CMD_ENABLE, &ptp_en);
 
         /* Brief delay to let PHC start ticking */
         vTaskDelay(pdMS_TO_TICKS(20));
@@ -4468,8 +4521,7 @@ static void emac_restart_preserve_phc(void)
             .nanoseconds = (uint32_t)(target_ns % 1000000000LL),
         };
 
-        esp_err_t set_err = esp_eth_ioctl(g_eth_hndl,
-                                          ETH_MAC_ESP_CMD_S_PTP_TIME,
+        esp_err_t set_err = phc_ioctl(PHC_CMD_SET_TIME,
                                           &t);
         if (set_err != ESP_OK)
         {
@@ -4479,7 +4531,7 @@ static void emac_restart_preserve_phc(void)
 
         /* ── Step 6: Re-apply frequency adjustment ── */
         int32_t adj_ppb = saved_freq_ppb;
-        esp_eth_ioctl(g_eth_hndl, ETH_MAC_ESP_CMD_ADJ_PTP_TIME, &adj_ppb);
+        phc_ioctl(PHC_CMD_ADJ_PPB, &adj_ppb);
 
         g_emac_restart_count++;
 
@@ -5710,6 +5762,7 @@ static esp_err_t ethernet_init(void)
     // Note: descriptor counts are typically Kconfig-only
 
     esp_eth_mac_t *mac = esp_eth_mac_new_esp32(&emac_cfg, &mac_cfg);
+    g_eth_mac = mac;
 
     eth_phy_config_t phy_cfg = ETH_PHY_DEFAULT_CONFIG();
     phy_cfg.phy_addr = ETH_PHY_ADDR;
@@ -5720,7 +5773,7 @@ static esp_err_t ethernet_init(void)
     ESP_ERROR_CHECK(esp_eth_driver_install(&eth_cfg, &g_eth_hndl));
 
     bool ptp_en = true;
-    esp_eth_ioctl(g_eth_hndl, ETH_MAC_ESP_CMD_PTP_ENABLE, &ptp_en);
+    phc_ioctl(PHC_CMD_ENABLE, &ptp_en);
 
     /* Netif glue is required so L2TAP RX path is wired up. */
     esp_netif_config_t netif_cfg = ESP_NETIF_DEFAULT_ETH();
@@ -5816,11 +5869,11 @@ static bool phc_start_blocking(void)
         ESP_LOGW("INIT", "PHC start attempt %d", i);
 
         bool en = false;
-        esp_eth_ioctl(g_eth_hndl, ETH_MAC_ESP_CMD_PTP_ENABLE, &en);
+        phc_ioctl(PHC_CMD_ENABLE, &en);
         esp_rom_delay_us(10);
 
         en = true;
-        esp_eth_ioctl(g_eth_hndl, ETH_MAC_ESP_CMD_PTP_ENABLE, &en);
+        phc_ioctl(PHC_CMD_ENABLE, &en);
         vTaskDelay(pdMS_TO_TICKS(20));
 
         struct timespec t1, t2;
@@ -5962,9 +6015,13 @@ static void boot_facts_collect(void)
     g_boot_facts.rtc_heap_total = -1;
 #endif
 
-#ifdef MALLOC_CAP_TCM
+#if defined(MALLOC_CAP_SPM) || defined(MALLOC_CAP_TCM)
     {
+#ifdef MALLOC_CAP_SPM /* IDF v6 renamed TCM to SPM */
+        size_t t = heap_caps_get_total_size(MALLOC_CAP_SPM);
+#else
         size_t t = heap_caps_get_total_size(MALLOC_CAP_TCM);
+#endif
         g_boot_facts.tcm_heap_total = (t > 0) ? (long)t : -1;
     }
 #else
@@ -6034,15 +6091,26 @@ void app_main(void)
     // esp_log_level_set("*", ESP_LOG_WARN);
     //  esp_log_level_set("PTP_SERVER", ESP_LOG_INFO);
 
+#if CONFIG_PTP_DISPLAY_ENABLE
     u8g2_esp32_hal_t u8g2_esp32_hal = U8G2_ESP32_HAL_DEFAULT;
     u8g2_esp32_hal.bus.i2c.sda = PIN_SDA;
     u8g2_esp32_hal.bus.i2c.scl = PIN_SCL;
     u8g2_esp32_hal_init(u8g2_esp32_hal);
 
+#if CONFIG_PTP_DISPLAY_SSD1315
+    u8g2_Setup_ssd1315_i2c_128x64_noname_f(&u8g2, U8G2_R0,
+                                           u8g2_esp32_i2c_byte_cb,
+                                           u8g2_esp32_gpio_and_delay_cb); // init u8g2 structure
+#elif CONFIG_PTP_DISPLAY_SSD1306
+    u8g2_Setup_ssd1306_i2c_128x64_noname_f(&u8g2, U8G2_R0,
+                                           u8g2_esp32_i2c_byte_cb,
+                                           u8g2_esp32_gpio_and_delay_cb); // init u8g2 structure
+#else
     u8g2_Setup_sh1106_i2c_128x64_noname_f(&u8g2, U8G2_R0,
                                           // u8x8_byte_sw_i2c,
                                           u8g2_esp32_i2c_byte_cb,
                                           u8g2_esp32_gpio_and_delay_cb); // init u8g2 structure
+#endif
 
     u8x8_SetI2CAddress(&u8g2.u8x8, 0x78);
     // u8x8_SetI2CAddress(&u8g2.u8x8, 0x3C << 1);
@@ -6051,12 +6119,18 @@ void app_main(void)
     u8g2_InitDisplay(&u8g2); // send init sequence to the display, display is in
                              // sleep mode after this,
 
+#endif // CONFIG_PTP_DISPLAY_ENABLE
+
     /* Record boot time for uptime display */
     g_boot_time_ms = esp_timer_get_time() / 1000;
 
+#if CONFIG_PTP_DISPLAY_ENABLE
     /* Launch button + display tasks (low priority — never block timing-critical work) */
     task_create_tracked(button_task, "btn", BUTTON_TASK_STACK, NULL, BUTTON_TASK_PRIO, NULL);
     task_create_tracked(display_task, "display", DISPLAY_TASK_STACK, NULL, DISPLAY_TASK_PRIO, NULL);
+#else
+    ESP_LOGI(TAG, "OLED display + button disabled (CONFIG_PTP_DISPLAY_ENABLE=n)");
+#endif
 
     /* ─────────────────────────────────────────────────────────────────────
      * Order matters: every dependency of pps_isr_handler must exist BEFORE
