@@ -128,6 +128,13 @@
   .metric .offgraph { display:block; width:100%; height:56px; margin-top:10px; }
   .metric .offstats { margin-top:4px; font-family:var(--mono); font-size:10.5px; color:var(--text-mute); }
   .metric.locked .big { color:var(--ok); }
+  .metric .clock { margin-top:16px; padding-top:14px; border-top:1px solid var(--line-soft); }
+  .metric .clock-time { font-family:var(--mono); font-size:36px; font-weight:700; letter-spacing:-1px;
+                        line-height:1; color:var(--text); font-variant-numeric:tabular-nums; white-space:nowrap; }
+  .metric .clock-time.stale { color:var(--text-mute); }
+  .metric .clock-frac { font-size:20px; color:var(--text-dim); font-weight:600; }
+  .metric .clock-date { margin-top:6px; font-family:var(--mono); font-size:11.5px; color:var(--text-dim); letter-spacing:0.4px; }
+  .metric .clock-note { margin-top:3px; font-family:var(--mono); font-size:10.5px; color:var(--text-mute); }
   .metric.holdover { border-color:rgba(255,184,108,0.25); }
   .metric.holdover .big { color:var(--warn); }
   .metric.fault, .metric.no-link { border-color:rgba(255,85,119,0.25); }
@@ -304,6 +311,11 @@
         <div class="metric-head"><span class="icon">&#x1F6F0;&#xFE0F;</span><span class="label">GNSS / PPS</span></div>
         <div class="big" id="v_gnss">&mdash;</div>
         <div class="sub" id="v_gnss_sub">&mdash;</div>
+        <div class="clock">
+          <div class="clock-time" id="clkTime">--:--:--<span class="clock-frac">.-</span></div>
+          <div class="clock-date" id="clkDate">UTC &middot; &mdash;</div>
+          <div class="clock-note" id="clkNote">waiting for device time&hellip;</div>
+        </div>
       </div>
     </div>
 
@@ -1092,11 +1104,46 @@ async function pollSats() {
   } catch (err) { console.warn("sats poll failed:", err); }
 }
 
+/* ── Big UTC clock ──
+   The device reports its PHC-derived UTC (utc_ms) in /api/status. The
+   difference to the browser clock is estimated from the request midpoint;
+   the sample with the smallest round trip in the last ~2 minutes wins, and
+   the clock then ticks locally from the browser clock plus that offset. */
+const clk = { samples: [], offset: null, rtt: null, valid: false, at: 0 };
+function clockSample(d, t0, t1) {
+  if (typeof d.utc_ms !== "number") return;
+  const rtt = t1 - t0;
+  clk.samples.push({ off: d.utc_ms - (t0 + t1) / 2, rtt, t: t1 });
+  clk.samples = clk.samples.filter(s => t1 - s.t < 120000);
+  const best = clk.samples.reduce((a, b) => (b.rtt < a.rtt ? b : a));
+  clk.offset = best.off; clk.rtt = best.rtt; clk.valid = !!d.time_valid; clk.at = t1;
+}
+function clockTick() {
+  if (clk.offset === null) return;
+  const t = new Date(Date.now() + clk.offset);
+  const p2 = n => String(n).padStart(2, "0");
+  const el = $("clkTime");
+  el.innerHTML = p2(t.getUTCHours()) + ":" + p2(t.getUTCMinutes()) + ":" + p2(t.getUTCSeconds()) +
+                 '<span class="clock-frac">.' + Math.floor(t.getUTCMilliseconds() / 100) + "</span>";
+  const stale = !clk.valid || Date.now() - clk.at > 20000;
+  el.className = "clock-time" + (stale ? " stale" : "");
+  const days = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+  setText("clkDate", "UTC \u00B7 " + days[t.getUTCDay()] + " " + t.getUTCFullYear() + "-" + p2(t.getUTCMonth() + 1) + "-" + p2(t.getUTCDate()));
+  const browser = -clk.offset;   /* browser clock minus device clock */
+  const fmt = Math.abs(browser) >= 1000 ? (browser / 1000).toFixed(2) + " s" : Math.round(browser) + " ms";
+  setText("clkNote", !clk.valid ? "device time not synchronised"
+                   : "this browser " + (browser >= 0 ? "+" : "") + fmt + " \u00B7 \u00B1" + Math.ceil(clk.rtt / 2) + " ms");
+}
+setInterval(clockTick, 50);
+
 async function poll() {
   try {
+    const t0 = Date.now();
     const r = await fetch("/api/status", { cache: "no-store" });
+    const t1 = Date.now();   /* response headers received */
     if (!r.ok) throw new Error("HTTP " + r.status);
     const d = await r.json();
+    clockSample(d, t0, t1);
     render(d);
   } catch (err) {
     const pill = $("hdrStatus");

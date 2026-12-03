@@ -601,6 +601,18 @@ static esp_err_t status_handler(httpd_req_t *req)
         off = web_append(buf, BUF_SZ, off, "\"bmca\":null");
     off = web_append(buf, BUF_SZ, off, ",");
 
+    /* Device UTC time from the PHC (TAI - UTC offset), for the page clock.
+     * Read as late as possible before sending. time_valid follows the NTP
+     * rule: servo LOCKED or in HOLDOVER. */
+    {
+        struct timespec now_ts;
+        emac_get_time(&now_ts);
+        long long utc_ms = ((long long)now_ts.tv_sec - g_utc_offset) * 1000LL + now_ts.tv_nsec / 1000000;
+        bool tvalid = g_phc_ready && (st == LED_STATE_LOCKED || st == LED_STATE_HOLDOVER);
+        off = web_append(buf, BUF_SZ, off, "\"utc_ms\":%lld,\"time_valid\":%s,",
+                         utc_ms, tvalid ? "true" : "false");
+    }
+
     off = web_append(buf, BUF_SZ, off,
         "\"ntp\":{\"running\":%s,\"requests\":%" PRIu32 ",\"unsync_replies\":%" PRIu32
         ",\"dropped\":%" PRIu32 ",\"clients_active\":%d},",
