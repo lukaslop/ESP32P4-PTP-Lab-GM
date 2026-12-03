@@ -629,6 +629,12 @@ static esp_err_t status_handler(httpd_req_t *req)
         off = web_append(buf, BUF_SZ, off, "\"bmca\":null");
     off = web_append(buf, BUF_SZ, off, ",");
 
+    off = web_append(buf, BUF_SZ, off,
+        "\"ntp\":{\"running\":%s,\"requests\":%" PRIu32 ",\"unsync_replies\":%" PRIu32
+        ",\"dropped\":%" PRIu32 ",\"clients_active\":%d},",
+        g_ntp_running ? "true" : "false", g_ntp_requests, g_ntp_unsync_replies,
+        g_ntp_dropped, ntp_active_clients());
+
     off = web_append(buf, BUF_SZ, off, "%s,", g_config_json);
 
     off = web_append(buf, BUF_SZ, off, "\"tasks\":[");

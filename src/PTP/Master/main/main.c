@@ -6188,6 +6188,7 @@ static void config_json_build(void)
  * NOTE: web_server.h is included here, immediately before app_main, exactly
  * as in the original — keep this placement.
  * ═════════════════════════════════════════════════════════════════════════ */
+#include "ntp_server.h"
 #include "web_server.h"
 
 void app_main(void)
@@ -6396,6 +6397,9 @@ void app_main(void)
     task_create_tracked(heap_monitor_task, "heap_mon", 3072, NULL, 1, NULL);
 
     task_create_tracked(watchdog_task, "wdt", 4096, NULL, 1, NULL);
+
+    /* NTP server (UDP 123), below every timing task — see ntp_server.h */
+    ntp_server_start();
 
     /* This task ("main") and the httpd task started below never go through
      * task_create_tracked — register their stack sizes directly so the
