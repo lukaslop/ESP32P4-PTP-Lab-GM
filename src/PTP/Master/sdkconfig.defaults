@@ -57,3 +57,6 @@ CONFIG_LWIP_MAX_HOSTNAME_LEN=32
 # The two cheaper alternatives to full NONE are:
 #CONFIG_FREERTOS_CHECK_STACKOVERFLOW_PTRVAL=y   # canary check, low overhead, good default
 #CONFIG_FREERTOS_CHECK_STACKOVERFLOW_CANARY=y   # even cheaper single-value check
+
+# PPS ISR calls gptimer_get_raw_count()/gptimer_get_captured_count(): keep them in IRAM
+CONFIG_GPTIMER_CTRL_FUNC_IN_IRAM=y

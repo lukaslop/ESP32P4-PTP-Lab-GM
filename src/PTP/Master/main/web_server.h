@@ -585,6 +585,9 @@ static esp_err_t status_handler(httpd_req_t *req)
         "\"pps_count\":%" PRIu32 ","
         "\"pps_coast_extra\":%" PRIu32 ","
         "\"pps_coast_missing\":%" PRIu32 ","
+        "\"pps_hw_capture\":%s,"
+        "\"pps_isr_latency_ns\":%ld,"
+        "\"pps_hw_fallbacks\":%" PRIu32 ","
         "\"reject_total\":%" PRIu32 ","
         "\"reject_streak\":%" PRIu32 ","
         "\"phc_residual_ns\":%lld,"
@@ -607,6 +610,9 @@ static esp_err_t status_handler(httpd_req_t *req)
         pps_seq,
         coast_xtra,
         coast_miss,
+        g_pps_hw_capture ? "true" : "false",
+        (long)g_pps_isr_latency_ns,
+        g_pps_hw_fallbacks,
         rej_total,
         rej_streak,
         (long long)phc_resid,

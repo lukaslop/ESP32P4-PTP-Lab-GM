@@ -113,6 +113,11 @@
 
 #include "driver/uart.h"
 #include "driver/gpio.h"
+#include "driver/gpio_etm.h"
+#include "driver/gptimer.h"
+#include "driver/gptimer_etm.h"
+#include "esp_etm.h"
+#include "soc/emac_ptp_struct.h" /* EMAC_PTP: direct PHC register reads in the PPS ISR */
 #include "esp_rom_sys.h"
 
 #include "u8g2_esp32_hal.h"
@@ -839,6 +844,19 @@ static portMUX_TYPE g_gnss_spinlock = portMUX_INITIALIZER_UNLOCKED;
 static portMUX_TYPE g_pps_capture_lock = portMUX_INITIALIZER_UNLOCKED;
 static uint64_t g_pps_capture_ns = 0;
 static uint32_t g_pps_capture_seq = 0;
+
+/* Hardware PPS edge capture (ETM): the PPS rising edge latches a free-running
+ * GPTimer count in hardware, independent of interrupt latency. The ISR then
+ * reads timer + PHC together and back-dates the PHC reading by the time that
+ * elapsed since the edge. Removes ISR latency / flash-cache-miss jitter
+ * (previously several us) from the servo input. */
+#define PPS_GPTIMER_HZ 40000000U               /* 25 ns per tick */
+#define PPS_GPTIMER_NS_PER_TICK (1000000000U / PPS_GPTIMER_HZ)
+#define PPS_HW_MAX_LATENCY_NS 100000000ULL     /* > 100 ms -> treat capture as stale */
+static gptimer_handle_t g_pps_gptimer = NULL;
+static volatile bool g_pps_hw_capture = false;      /* last edge used the HW capture */
+static volatile int32_t g_pps_isr_latency_ns = -1;  /* edge -> PHC read, last edge */
+static volatile uint32_t g_pps_hw_fallbacks = 0;    /* edges without a valid HW capture */
 
 static SemaphoreHandle_t g_pps_sem;
 
@@ -2673,6 +2691,26 @@ static bool parse_gsa(const char *line)
  * holdover, and the self-healing reject-wedge watchdog.
  * ═════════════════════════════════════════════════════════════════════════ */
 
+/* Read the PHC directly from the EMAC PTP registers. IRAM-resident and
+ * lock-free, so it is fast and deterministic inside the PPS ISR (the IDF
+ * esp_eth_mac_get_ptp_time() path is flash-resident). Retries if the
+ * nanoseconds counter rolled over (or had just rolled over, with the seconds
+ * register possibly not yet updated) during the read. */
+static inline uint64_t IRAM_ATTR phc_read_ns_fast(void)
+{
+    uint32_t ns1, sec, ns2;
+    do
+    {
+        ns1 = EMAC_PTP.sys_nanosec.ts_sub_seconds;
+        sec = EMAC_PTP.sys_seconds.ts_second;
+        ns2 = EMAC_PTP.sys_nanosec.ts_sub_seconds;
+    } while (ns2 < ns1 || ns1 < 2000);
+    uint64_t ns = ns1;
+    if (!EMAC_PTP.timestamp_ctrl.ts_digit_bin_roll_ctrl)
+        ns = (ns * 1000000000ULL) >> 31; /* binary rollover: 2^31 sub-second units */
+    return (uint64_t)sec * 1000000000ULL + ns;
+}
+
 static void IRAM_ATTR pps_isr_handler(void *arg)
 {
     /*
@@ -2693,14 +2731,48 @@ static void IRAM_ATTR pps_isr_handler(void *arg)
     if (atomic_load(&g_emac_restarting))
         return;
 
-    struct timespec ts;
-    emac_get_time(&ts);
+    /* Ethernet (and with it the EMAC PTP block) not initialised yet. */
+    if (g_eth_mac == NULL)
+        return;
+
+    uint64_t phc_ns;
+    if (g_pps_gptimer != NULL)
+    {
+        /* The ETM capture and gptimer_get_raw_count() share the same latch
+         * register: read the edge capture FIRST. */
+        uint64_t cap = 0, c1 = 0, c2 = 0;
+        gptimer_get_captured_count(g_pps_gptimer, &cap);
+        gptimer_get_raw_count(g_pps_gptimer, &c1);
+        phc_ns = phc_read_ns_fast();
+        gptimer_get_raw_count(g_pps_gptimer, &c2);
+
+        uint64_t mid = c1 + (c2 - c1) / 2; /* timer value at the PHC read */
+        uint64_t lat_ns = (mid - cap) * PPS_GPTIMER_NS_PER_TICK;
+        if (cap != 0 && mid >= cap && lat_ns < PPS_HW_MAX_LATENCY_NS)
+        {
+            /* Rate mismatch timer vs PHC (~30 ppm) is <1 ns over a typical
+             * few-us latency and ~3 ns even for a 100 us latency. */
+            phc_ns -= lat_ns;
+            g_pps_isr_latency_ns = (int32_t)lat_ns;
+            g_pps_hw_capture = true;
+        }
+        else
+        {
+            /* No fresh capture (the latch still holds the previous ISR's
+             * read, ~1 s old): fall back to the plain ISR-time reading. */
+            g_pps_hw_capture = false;
+            g_pps_hw_fallbacks++;
+        }
+    }
+    else
+    {
+        phc_ns = phc_read_ns_fast();
+    }
 
     /* Publish ns+seq atomically w.r.t. pps_task's paired read. _ISR variant:
      * we are in interrupt context. Critical section is a few stores long. */
     portENTER_CRITICAL_ISR(&g_pps_capture_lock);
-    g_pps_capture_ns =
-        (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+    g_pps_capture_ns = phc_ns;
     g_pps_capture_seq++;
     portEXIT_CRITICAL_ISR(&g_pps_capture_lock);
 
@@ -2741,9 +2813,9 @@ static void pps_task(void *arg)
         {
             /*
              * Use the PHC value captured INSIDE the ISR, not a fresh
-             * read from this task. This is what gives us sub-µs
-             * accuracy: the value is sampled within ~1 µs of the
-             * actual PPS edge, before any FreeRTOS scheduling delay.
+             * read from this task. With the hardware edge capture the
+             * ISR back-dates it to the PPS edge itself (25 ns timer
+             * resolution), independent of interrupt latency.
              */
             /* Read seq+ns together under the same lock the ISR uses, so the
              * 64-bit ns value cannot tear against a concurrent ISR on the
@@ -5947,17 +6019,52 @@ static void pps_init(void)
 
     gpio_config(&io_conf);
 
+    /* Hardware edge capture: PPS rising edge --ETM--> GPTimer capture. */
+    {
+        gptimer_handle_t tmr = NULL;
+        esp_etm_event_handle_t evt = NULL;
+        esp_etm_task_handle_t task = NULL;
+        esp_etm_channel_handle_t chan = NULL;
+        const gptimer_config_t tcfg = {
+            .clk_src = GPTIMER_CLK_SRC_PLL_F80M,
+            .direction = GPTIMER_COUNT_UP,
+            .resolution_hz = PPS_GPTIMER_HZ,
+        };
+        const gpio_etm_event_config_t ecfg = {.edge = GPIO_ETM_EVENT_EDGE_POS};
+        const gptimer_etm_task_config_t kcfg = {.task_type = GPTIMER_ETM_TASK_CAPTURE};
+        const esp_etm_channel_config_t ccfg = {0};
+        esp_err_t err;
+        if ((err = gptimer_new_timer(&tcfg, &tmr)) == ESP_OK &&
+            (err = gpio_new_etm_event(&ecfg, &evt)) == ESP_OK &&
+            (err = gpio_etm_event_bind_gpio(evt, PPS_GPIO)) == ESP_OK &&
+            (err = gptimer_new_etm_task(tmr, &kcfg, &task)) == ESP_OK &&
+            (err = esp_etm_new_channel(&ccfg, &chan)) == ESP_OK &&
+            (err = esp_etm_channel_connect(chan, evt, task)) == ESP_OK &&
+            (err = esp_etm_channel_enable(chan)) == ESP_OK &&
+            (err = gptimer_enable(tmr)) == ESP_OK &&
+            (err = gptimer_start(tmr)) == ESP_OK)
+        {
+            uint32_t res = 0;
+            gptimer_get_resolution(tmr, &res);
+            g_pps_gptimer = tmr;
+            ESP_LOGI("PPS", "hardware edge capture enabled (ETM -> GPTimer, %lu Hz)", (unsigned long)res);
+        }
+        else
+        {
+            ESP_LOGW("PPS", "hardware edge capture unavailable (%s), using ISR-time capture",
+                     esp_err_to_name(err));
+        }
+    }
+
     /* DELIBERATE: the ISR service is registered WITHOUT ESP_INTR_FLAG_IRAM.
-     * pps_isr_handler is IRAM_ATTR, but it calls esp_eth_ioctl(), which is
-     * flash-resident — flagging the interrupt IRAM would let it fire during
-     * flash-cache-off windows (OTA erase/write) and crash on the first
-     * flash-resident call. Without the flag the interrupt is simply
-     * DEFERRED across those windows: during an OTA upload, the occasional
-     * PPS capture lands milliseconds late and shows up as HARD_REJECT
-     * streak entries on OLED screen 2 — expected, bounded, self-clearing.
-     * Making the capture path truly IRAM-safe would mean bypassing
-     * esp_eth_ioctl for raw PHC register reads, which is more fragile
-     * across IDF upgrades than the ms-scale OTA-only artifact it removes. */
+     * The capture path itself (phc_read_ns_fast, gptimer_get_*_count with
+     * CONFIG_GPTIMER_CTRL_FUNC_IN_IRAM) is IRAM-resident, but the GPIO ISR
+     * dispatcher and xSemaphoreGiveFromISR are not guaranteed to be. Without
+     * the flag the interrupt is simply DEFERRED across flash-cache-off windows
+     * (OTA erase/write). With the hardware edge capture that delay is
+     * measured and subtracted, so a late ISR no longer corrupts the sample
+     * (up to PPS_HW_MAX_LATENCY_NS; beyond that the edge falls back to the
+     * ISR-time reading and the servo's reject gate handles it). */
     gpio_install_isr_service(0);
     gpio_isr_handler_add(PPS_GPIO, pps_isr_handler, NULL);
 }
