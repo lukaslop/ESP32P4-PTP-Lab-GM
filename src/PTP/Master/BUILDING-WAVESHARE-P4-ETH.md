@@ -59,3 +59,15 @@ PHY address 1, 50 MHz RMII clock in on GPIO50.
 - `main/main.c`: `phc_ioctl()` shim — IDF 5.x PTP ioctls vs IDF 6.x
   `esp_eth_mac_*_ptp_*()` functions (PTP clock uses digital rollover as in 5.x);
   `MALLOC_CAP_TCM` -> `MALLOC_CAP_SPM`; button moved to GPIO4.
+
+## Additional features
+
+- PPS edge captured in hardware (GPIO ETM -> GPTimer capture); the ISR
+  back-dates the PHC reading by the measured latency (`pps_isr_latency_ns`).
+- NTP server on UDP 123 (`main/ntp_server.h`): stratum 1 / refid GPS while
+  locked or in holdover, LI=3 otherwise.
+- Web page: satellites (`/api/sats`), PTP/NTP clients (`/api/clients`),
+  5-minute offset graph (`/api/offsets`), Operations card (lock history,
+  PTP traffic, NTP, GNSS DOP). FreeRTOS task/health diagnostics were removed.
+- The page source is `main/index.html`; after editing it run
+  `python3 tools/gen_status_page.py` to regenerate `main/status_page.h`.

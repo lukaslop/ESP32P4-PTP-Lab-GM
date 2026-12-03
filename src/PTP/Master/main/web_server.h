@@ -786,6 +786,47 @@ static esp_err_t clients_handler(httpd_req_t *req)
     return r;
 }
 
+/* ----------------------------------------------------------------------------
+ *  GET /api/offsets  --  servo offset history, 1 sample/s, oldest first
+ *
+ *  {"interval_s":1,"values":[ns|null,...]}  (null = not locked / holdover)
+ * --------------------------------------------------------------------------- */
+static esp_err_t offsets_handler(httpd_req_t *req)
+{
+    int32_t *v = (int32_t *)malloc(sizeof(g_off_hist));
+    const size_t BUF_SZ = OFFSET_HIST_LEN * 12 + 64;
+    char *buf = (char *)malloc(BUF_SZ);
+    if (!v || !buf)
+    {
+        free(v);
+        free(buf);
+        httpd_resp_send_500(req);
+        return ESP_FAIL;
+    }
+    portENTER_CRITICAL(&g_off_hist_lock);
+    uint16_t n = g_off_hist_count, head = g_off_hist_head;
+    memcpy(v, g_off_hist, sizeof(g_off_hist));
+    portEXIT_CRITICAL(&g_off_hist_lock);
+
+    size_t off = web_append(buf, BUF_SZ, 0, "{\"interval_s\":1,\"values\":[");
+    for (uint16_t i = 0; i < n; i++)
+    {
+        int32_t x = v[(head + OFFSET_HIST_LEN - n + i) % OFFSET_HIST_LEN];
+        if (x == OFFSET_HIST_GAP)
+            off = web_append(buf, BUF_SZ, off, "%snull", i ? "," : "");
+        else
+            off = web_append(buf, BUF_SZ, off, "%s%ld", i ? "," : "", (long)x);
+    }
+    off = web_append(buf, BUF_SZ, off, "]}");
+    free(v);
+
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-cache, no-store, must-revalidate");
+    esp_err_t r = httpd_resp_send(req, buf, off);
+    free(buf);
+    return r;
+}
+
 static esp_err_t bmca_handler(httpd_req_t *req)
 {
     bool i_am_master = g_i_am_master;
@@ -990,8 +1031,8 @@ static httpd_handle_t web_server_start(void)
      * and more URI handlers. */
     config.server_port      = 80;
     config.ctrl_port        = 32768;        /* default; explicit for clarity */
-    config.max_open_sockets = 4;            /* page + a few XHRs */
-    config.max_uri_handlers = 12;           /* /, status, OTA x3, bmca x2, reboot, sats, clients (10 used) */
+    config.max_open_sockets = 8;            /* page polls 5 endpoints in parallel; needs CONFIG_LWIP_MAX_SOCKETS >= 11 (+1 NTP) */
+    config.max_uri_handlers = 12;           /* /, status, OTA x3, bmca x2, reboot, sats, clients, offsets (11 used) */
     config.stack_size       = 8192;         /* OTA needs slightly more stack */
     config.lru_purge_enable = true;
     config.recv_wait_timeout = 30;          /* OTA: large uploads can pause */
@@ -1084,6 +1125,14 @@ static httpd_handle_t web_server_start(void)
     };
     httpd_register_uri_handler(server, &uri_clients);
 
+    static const httpd_uri_t uri_offsets = {
+        .uri      = "/api/offsets",
+        .method   = HTTP_GET,
+        .handler  = offsets_handler,
+        .user_ctx = NULL,
+    };
+    httpd_register_uri_handler(server, &uri_offsets);
+
     ESP_LOGI(WEB_TAG, "HTTP server ready -- open http://<device-ip>/ in a browser");
     ESP_LOGI(WEB_TAG, "  GET  /            -> status page");
     ESP_LOGI(WEB_TAG, "  POST /api/reboot  -> restart (OTA credentials)");
@@ -1091,6 +1140,7 @@ static httpd_handle_t web_server_start(void)
     ESP_LOGI(WEB_TAG, "  GET  /api/bmca    -> BMCA snapshot JSON (1 Hz poll)");
     ESP_LOGI(WEB_TAG, "  GET  /api/sats    -> satellites in view (GSV/GSA)");
     ESP_LOGI(WEB_TAG, "  GET  /api/clients -> PTP and NTP clients");
+    ESP_LOGI(WEB_TAG, "  GET  /api/offsets -> servo offset history (5 min, 1 Hz)");
     ESP_LOGI(WEB_TAG, "  POST /api/bmca/priority -> set priority1/priority2 (OTA auth)");
     ESP_LOGI(WEB_TAG, "  GET  /ota         -> OTA upload page");
     ESP_LOGI(WEB_TAG, "  GET  /api/ota/info-> OTA partition info JSON");

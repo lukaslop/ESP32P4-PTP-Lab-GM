@@ -11,6 +11,8 @@ CONFIG_ESP_NETIF_L2_TAP=y
 CONFIG_ESP_CONSOLE_SECONDARY_NONE=y
 CONFIG_SPI_FLASH_SUPPORT_BOYA_CHIP=y
 CONFIG_LWIP_MAX_HOSTNAME_LEN=32
+# httpd (8 open + listen + ctrl) + NTP socket
+CONFIG_LWIP_MAX_SOCKETS=16
 # Totally and completely remove even the calls to logging functions at compile time, something
 # that esp_log_level_set("*", ESP_LOG_NONE), since it leaves at least the evaluation cycle(s)
 # behind. Useful to squeeze the very last bit of performance from the chip. Needs a full clear and the

@@ -1009,6 +1009,17 @@ static uint32_t g_lock_losses = 0;       /* transitions out of LOCKED */
 static uint32_t g_holdover_events = 0;   /* transitions into HOLDOVER */
 static int64_t g_last_lock_loss_ms = 0;  /* esp_timer ms, 0 = never */
 
+/* Offset history for the web graph: one sample per second of the servo's
+ * (averaged) offset, last OFFSET_HIST_LEN seconds. OFFSET_HIST_GAP marks
+ * seconds where the servo was neither LOCKED nor in HOLDOVER. Written by an
+ * esp_timer callback, read by httpd under g_off_hist_lock. */
+#define OFFSET_HIST_LEN 300
+#define OFFSET_HIST_GAP INT32_MIN
+static int32_t g_off_hist[OFFSET_HIST_LEN];
+static uint16_t g_off_hist_head = 0;  /* next write index */
+static uint16_t g_off_hist_count = 0;
+static portMUX_TYPE g_off_hist_lock = portMUX_INITIALIZER_UNLOCKED;
+
 /* GNSS fix geometry from GSA (x100, 0 = unknown) */
 static volatile uint16_t g_gnss_pdop_x100 = 0, g_gnss_hdop_x100 = 0, g_gnss_vdop_x100 = 0;
 static volatile uint8_t g_gnss_fix_mode = 0; /* GSA: 1 none, 2 2D, 3 3D */
@@ -6280,6 +6291,47 @@ static void config_json_build(void)
  * NOTE: web_server.h is included here, immediately before app_main, exactly
  * as in the original — keep this placement.
  * ═════════════════════════════════════════════════════════════════════════ */
+/* 1 Hz sampler for the web offset graph (see g_off_hist). */
+static void offset_hist_sample(void *arg)
+{
+    (void)arg;
+    /* g_last_offset is a 64-bit volatile written by servo_task; two 32-bit
+     * loads on RV32 can tear, so read until two reads agree. */
+    int64_t a, b;
+    do
+    {
+        a = g_last_offset;
+        b = g_last_offset;
+    } while (a != b);
+    led_state_t st = atomic_load(&s_led_state);
+    int32_t v;
+    if (st != LED_STATE_LOCKED && st != LED_STATE_HOLDOVER)
+        v = OFFSET_HIST_GAP;
+    else if (a > INT32_MAX)
+        v = INT32_MAX;
+    else if (a <= INT32_MIN)
+        v = INT32_MIN + 1;
+    else
+        v = (int32_t)a;
+    portENTER_CRITICAL(&g_off_hist_lock);
+    g_off_hist[g_off_hist_head] = v;
+    g_off_hist_head = (g_off_hist_head + 1) % OFFSET_HIST_LEN;
+    if (g_off_hist_count < OFFSET_HIST_LEN)
+        g_off_hist_count++;
+    portEXIT_CRITICAL(&g_off_hist_lock);
+}
+
+static void offset_hist_start(void)
+{
+    const esp_timer_create_args_t args = {
+        .callback = offset_hist_sample,
+        .name = "off_hist",
+    };
+    esp_timer_handle_t t;
+    if (esp_timer_create(&args, &t) == ESP_OK)
+        esp_timer_start_periodic(t, 1000000);
+}
+
 #include "ntp_server.h"
 #include "web_server.h"
 
@@ -6492,6 +6544,9 @@ void app_main(void)
 
     /* NTP server (UDP 123), below every timing task — see ntp_server.h */
     ntp_server_start();
+
+    /* 1 Hz offset history for the web graph */
+    offset_hist_start();
 
     ESP_LOGI("MAIN", "All tasks launched. Waiting for Ethernet link...");
 
