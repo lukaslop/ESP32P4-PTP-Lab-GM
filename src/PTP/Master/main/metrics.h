@@ -343,6 +343,19 @@ static esp_err_t metrics_handler(httpd_req_t *req)
         }
     }
 
+#if CONFIG_PTP_G8275_1_ENABLE
+    mw_g(w, "ptpgm_g8275_1_up", "gauge", "G.8275.1 port is running.", g1_running ? 1 : 0);
+    mw_g(w, "ptpgm_g8275_1_peers_active", "gauge", "G.8275.1 peers that sent a Delay_Req in the last 30 s.", g1_active_peers());
+    mw_g(w, "ptpgm_g8275_1_sync_sent_total", "counter", "G.8275.1 Sync (+Follow_Up) sent.", atomic_load(&g1_sync_tx));
+    mw_g(w, "ptpgm_g8275_1_announce_sent_total", "counter", "G.8275.1 Announce sent.", atomic_load(&g1_ann_tx));
+    mw_g(w, "ptpgm_g8275_1_delay_req_received_total", "counter", "G.8275.1 Delay_Req received.", atomic_load(&g1_dreq_rx));
+    mw_g(w, "ptpgm_g8275_1_delay_resp_sent_total", "counter", "G.8275.1 Delay_Resp sent.", atomic_load(&g1_dresp_tx));
+    mw_g(w, "ptpgm_g8275_1_delay_req_without_timestamp_total", "counter", "G.8275.1 Delay_Req without a hardware RX timestamp (not answered).", atomic_load(&g1_dreq_no_ts));
+    mw_g(w, "ptpgm_g8275_1_delay_req_dropped_total", "counter", "G.8275.1 Delay_Req dropped (queue full).", atomic_load(&g1_dreq_drops));
+    mw_g(w, "ptpgm_g8275_1_sync_without_tx_timestamp_total", "counter", "G.8275.1 Sync sent with a software timestamp.", atomic_load(&g1_txts_fallback));
+    mw_g(w, "ptpgm_g8275_1_tx_errors_total", "counter", "G.8275.1 messages the EMAC did not accept.", atomic_load(&g1_tx_errors));
+    mw_g(w, "ptpgm_g8275_1_foreign_announce_received_total", "counter", "Announce from other clocks in the G.8275.1 domain (ignored).", atomic_load(&g1_foreign_announce));
+#endif
 #if CONFIG_PTP_G8275_2_ENABLE
     /* ── G.8275.2 (PTP over UDP, unicast) ── */
     mw_g(w, "ptpgm_g8275_2_up", "gauge", "G.8275.2 UDP port is listening.", g2_running ? 1 : 0);

@@ -82,6 +82,13 @@ PHY address 1, 50 MHz RMII clock in on GPIO50.
   device's IP; up to 8 clients, Sync/Delay up to 16/s, Announce up to 8/s,
   grants up to 300 s. Hardware timestamps via a raw L2TAP TX socket and a
   link-time wrap of `esp_vfs_l2tap_eth_filter_frame` (RX).
+- ITU-T G.8275.1 master (`main/g8275_1.h`, `CONFIG_PTP_G8275_1_ENABLE`, domain
+  `CONFIG_PTP_G8275_1_DOMAIN`, default 24): Layer-2 multicast to
+  01-80-C2-00-00-0E (or 01-1B-19-00-00-00, Kconfig), Sync 16/s, Announce 8/s,
+  E2E, two-step, master-only. Runs next to the domain-0 default-profile port on
+  the same interface. Meant for a directly attached G.8275.1 boundary clock,
+  e.g. MikroTik CRS: `/system ptp add name=ptp1 profile=g8275.1` and
+  `/system ptp port add ptp=ptp1 interface=<port to the ESP32>` plus the client ports.
 - Prometheus metrics at `GET /metrics` (`main/metrics.h`, prefix `ptpgm_`):
   servo/offset (incl. 5-minute rms/min/max), lock history, PPS capture, GNSS
   fix/DOP/per-satellite C/N0, PTP traffic and clients, NTP, heap, chip

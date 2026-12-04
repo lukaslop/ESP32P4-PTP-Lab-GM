@@ -36,6 +36,41 @@ menu "PTP Grandmaster Configuration"
         help
             G.8275.2 uses domains 44-63, default 44. Clients must use the same.
 
+    config PTP_G8275_1_ENABLE
+        bool "Serve ITU-T G.8275.1 (Layer-2 multicast, full on-path support)"
+        default y
+        help
+            In addition to the Layer-2 default-profile port (domain 0), run a
+            G.8275.1 master in its own domain on the same Ethernet port:
+            Sync/Follow_Up 16/s, Announce 8/s, E2E Delay_Req/Delay_Resp,
+            two-step. Meant for a G.8275.1 boundary clock switch directly
+            attached to this device (e.g. MikroTik CRS with profile=g8275.1).
+
+    config PTP_G8275_1_DOMAIN
+        int "G.8275.1 PTP domain"
+        depends on PTP_G8275_1_ENABLE
+        range 24 43
+        default 24
+        help
+            G.8275.1 uses domains 24-43, default 24. The switch must use the same.
+
+    choice PTP_G8275_1_DEST_MAC
+        prompt "G.8275.1 destination MAC"
+        depends on PTP_G8275_1_ENABLE
+        default PTP_G8275_1_MAC_NON_FORWARDABLE
+        help
+            G.8275.1 allows both PTP multicast addresses. The non-forwardable
+            one is not passed on by ordinary switches, so the peer must be a
+            PTP-aware switch port (MikroTik transport=l2-non-forwardable, the
+            g8275.1 default). The forwardable one also crosses ordinary
+            switches (MikroTik transport=l2-forwardable).
+
+        config PTP_G8275_1_MAC_NON_FORWARDABLE
+            bool "01-80-C2-00-00-0E (non-forwardable, default)"
+        config PTP_G8275_1_MAC_FORWARDABLE
+            bool "01-1B-19-00-00-00 (forwardable)"
+    endchoice
+
     config PTP_DISPLAY_CYCLE_S
         int "Automatically cycle display screens every N seconds (0 = off)"
         depends on PTP_DISPLAY_ENABLE

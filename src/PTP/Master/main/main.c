@@ -740,6 +740,13 @@ static inline esp_err_t phc_ioctl(phc_cmd_t cmd, void *arg)
                 EMAC_PTP.timestamp_ctrl.en_ts4all = 1; /* unicast UDP PTP is not always classified */
             }
 #endif
+#if CONFIG_PTP_G8275_1_ENABLE
+            /* G.8275.1 port: frames to 01-80-C2-00-00-0E must be timestamped
+             * too; timestamp every frame rather than rely on the MAC's
+             * PTP message classification (see g8275_1.h). */
+            if (err == ESP_OK)
+                EMAC_PTP.timestamp_ctrl.en_ts4all = 1;
+#endif
             return err;
         }
         return esp_eth_mac_ptp_disable(g_eth_mac);
@@ -1454,7 +1461,8 @@ static void build_ptp_header(ptp_header_t *h, uint8_t msg_type, uint16_t msg_len
 /* ─────────────────────────────────────────────────────────────────────────
  * L2TAP Extended Buffer Send
  * ───────────────────────────────────────────────────────────────────────── */
-static int l2tap_send_ptp(const void *ptp_payload, size_t ptp_len, struct timespec *tx_ts)
+static int l2tap_send_ptp_to(const uint8_t *dst_mac, const void *ptp_payload, size_t ptp_len,
+                             struct timespec *tx_ts)
 {
     /* Fast-reject while emac_restart_preserve_phc() is mid-restart. Mirrors
      * the servo_phc_ioctl pattern (same atomic-flag fast-reject): a write
@@ -1474,7 +1482,7 @@ static int l2tap_send_ptp(const void *ptp_payload, size_t ptp_len, struct timesp
     uint8_t frame[14 + 96];
     if (frame_len > sizeof(frame))
         return -1;
-    memcpy(frame, PTP_MCAST_MAC, 6);
+    memcpy(frame, dst_mac, 6);
     memcpy(frame + 6, g_src_mac, 6);
     frame[12] = (ETH_TYPE_PTP >> 8) & 0xFF;
     frame[13] = ETH_TYPE_PTP & 0xFF;
@@ -1528,6 +1536,12 @@ static int l2tap_send_ptp(const void *ptp_payload, size_t ptp_len, struct timesp
         xSemaphoreGive(g_l2tap_tx_mtx);
 
     return ret;
+}
+
+/* Default-profile port: domain-0 frames to the forwardable PTP multicast MAC */
+static int l2tap_send_ptp(const void *ptp_payload, size_t ptp_len, struct timespec *tx_ts)
+{
+    return l2tap_send_ptp_to(PTP_MCAST_MAC, ptp_payload, ptp_len, tx_ts);
 }
 
 /* ═════════════════════════════════════════════════════════════════════════
@@ -4303,6 +4317,11 @@ static void bmca_timeout_check(void)
     }
 }
 
+#if CONFIG_PTP_G8275_1_ENABLE
+/* G.8275.1 port (g8275_1.h, included before app_main) */
+static void g1_rx(const uint8_t *eth_frame, size_t eth_len, const struct timespec *hw_ts);
+#endif
+
 static void ptp_rx_task(void *arg)
 {
     /* Wait for L2TAP to be ready (set by timing_core_bringup at init, before
@@ -4401,6 +4420,15 @@ static void ptp_rx_task(void *arg)
          * Without this gate, a Delay_Req from a neighboring domain was
          * answered with a domain-0 response (cross-domain corruption), and
          * foreign-domain or v1 Announces fed our BMCA. */
+#if CONFIG_PTP_G8275_1_ENABLE
+        /* G.8275.1 port runs in its own domain on the same interface */
+        if ((rx_hdr->version_ptp & 0x0F) == 2 &&
+            rx_hdr->domain_number == CONFIG_PTP_G8275_1_DOMAIN)
+        {
+            g1_rx(eth_frame, eth_len, &hw_ts);
+            goto timeout_check;
+        }
+#endif
         if ((rx_hdr->version_ptp & 0x0F) != 2 ||
             rx_hdr->domain_number != PTP_DOMAIN)
             goto timeout_check;
@@ -5918,6 +5946,15 @@ static void on_link_up(void)
         ESP_LOGI(TAG, "PTP multicast filter added");
     else
         ESP_LOGW(TAG, "PTP multicast filter add: %s", esp_err_to_name(ferr));
+#if CONFIG_PTP_G8275_1_ENABLE
+    {
+        /* G.8275.1 non-forwardable PTP address (harmless if forwardable is used) */
+        uint8_t ptp_mcast_nf[6] = {0x01, 0x80, 0xC2, 0x00, 0x00, 0x0E};
+        ferr = esp_eth_ioctl(g_eth_hndl, ETH_CMD_ADD_MAC_FILTER, ptp_mcast_nf);
+        if (ferr != ESP_OK)
+            ESP_LOGW(TAG, "PTP 01-80-C2-00-00-0E filter add: %s", esp_err_to_name(ferr));
+    }
+#endif
 
     atomic_store(&g_link_up, true);
 
@@ -6468,6 +6505,7 @@ static void offset_hist_start(void)
 
 #include "ntp_server.h"
 #include "g8275_2.h"
+#include "g8275_1.h"
 #include "metrics.h"
 #include "web_server.h"
 
@@ -6683,6 +6721,9 @@ void app_main(void)
 
     /* G.8275.2 unicast PTP over UDP/IPv4 (no-op if disabled in Kconfig) */
     g8275_2_start();
+#if CONFIG_PTP_G8275_1_ENABLE
+    g8275_1_start();
+#endif
 
     /* 1 Hz offset history for the web graph */
     offset_hist_start();

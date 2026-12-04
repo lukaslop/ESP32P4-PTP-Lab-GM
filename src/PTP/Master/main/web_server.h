@@ -613,6 +613,19 @@ static esp_err_t status_handler(httpd_req_t *req)
                          utc_ms, tvalid ? "true" : "false");
     }
 
+#if CONFIG_PTP_G8275_1_ENABLE
+    off = web_append(buf, BUF_SZ, off,
+        "\"g8275_1\":{\"running\":%s,\"domain\":%d,\"dst_mac\":\"%02x-%02x-%02x-%02x-%02x-%02x\","
+        "\"peers_active\":%d,\"sync_tx\":%" PRIu32 ",\"announce_tx\":%" PRIu32 ",\"delay_req_rx\":%" PRIu32
+        ",\"delay_resp_tx\":%" PRIu32 ",\"delay_req_no_ts\":%" PRIu32 ",\"delay_req_drops\":%" PRIu32
+        ",\"txts_fallbacks\":%" PRIu32 ",\"tx_errors\":%" PRIu32 ",\"foreign_announce_rx\":%" PRIu32 "},",
+        g1_running ? "true" : "false", G1_DOMAIN, G1_MCAST_MAC[0], G1_MCAST_MAC[1], G1_MCAST_MAC[2],
+        G1_MCAST_MAC[3], G1_MCAST_MAC[4], G1_MCAST_MAC[5], g1_active_peers(),
+        atomic_load(&g1_sync_tx), atomic_load(&g1_ann_tx), atomic_load(&g1_dreq_rx),
+        atomic_load(&g1_dresp_tx), atomic_load(&g1_dreq_no_ts), atomic_load(&g1_dreq_drops),
+        atomic_load(&g1_txts_fallback), atomic_load(&g1_tx_errors), atomic_load(&g1_foreign_announce));
+#endif
+
 #if CONFIG_PTP_G8275_2_ENABLE
     off = web_append(buf, BUF_SZ, off,
         "\"g8275_2\":{\"running\":%s,\"domain\":%d,\"clients_active\":%d,\"signaling_rx\":%" PRIu32
@@ -773,7 +786,7 @@ static esp_err_t clients_handler(httpd_req_t *req)
     memcpy(ntp, g_ntp_clients, sizeof(ntp));
     portEXIT_CRITICAL(&g_ntp_lock);
 
-    const size_t BUF_SZ = 128 + SLAVE_TRACK_MAX * 96 + NTP_CLIENT_TRACK_MAX * 72 + 8 * 320;
+    const size_t BUF_SZ = 128 + SLAVE_TRACK_MAX * 96 + NTP_CLIENT_TRACK_MAX * 72 + 8 * 320 + 8 * 140;
     char *buf = (char *)malloc(BUF_SZ);
     if (!buf)
     {
@@ -796,6 +809,30 @@ static esp_err_t clients_handler(httpd_req_t *req)
             (long long)((now_ms - s->first_seen_ms) / 1000), (long long)((now_ms - s->last_seen_ms) / 1000));
         first = false;
     }
+#if CONFIG_PTP_G8275_1_ENABLE
+    off = web_append(buf, BUF_SZ, off, "],\"g8275_1\":[");
+    {
+        g1_peer_t pe[G1_PEER_MAX];
+        portENTER_CRITICAL(&g1_lock);
+        memcpy(pe, g1_peers, sizeof(pe));
+        portEXIT_CRITICAL(&g1_lock);
+        bool f1 = true;
+        for (int i = 0; i < G1_PEER_MAX; i++)
+        {
+            const g1_peer_t *q = &pe[i];
+            if (q->last_ms == 0 || now_ms - q->last_ms >= G1_PEER_TIMEOUT_MS)
+                continue;
+            off = web_append(buf, BUF_SZ, off,
+                "%s{\"id\":\"%02x%02x%02x%02x%02x%02x%02x%02x\",\"port\":%u,"
+                "\"mac\":\"%02x:%02x:%02x:%02x:%02x:%02x\",\"req\":%" PRIu32 ",\"last_s\":%lld}",
+                f1 ? "" : ",", q->clock_id[0], q->clock_id[1], q->clock_id[2], q->clock_id[3],
+                q->clock_id[4], q->clock_id[5], q->clock_id[6], q->clock_id[7], q->port,
+                q->mac[0], q->mac[1], q->mac[2], q->mac[3], q->mac[4], q->mac[5], q->dreq,
+                (long long)((now_ms - q->last_ms) / 1000));
+            f1 = false;
+        }
+    }
+#endif
 #if CONFIG_PTP_G8275_2_ENABLE
     off = web_append(buf, BUF_SZ, off, "],\"unicast\":[");
     {
