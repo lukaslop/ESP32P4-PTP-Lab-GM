@@ -261,8 +261,14 @@ _Static_assert(PTP_ANNOUNCE_DIV >= 1,
  * SERVO_KD_ENABLE gates the D term off by default (set to 1 to re-enable). */
 #define SERVO_KP 0.4 // was 0.7
 #define SERVO_KI 0.3
-#define SERVO_KP_SLOW 0.05
-#define SERVO_KI_SLOW 0.001
+/* Retuned for hardware PPS capture (ETM -> GPTimer): raw PPS noise is now
+ * ~25 ns rms instead of the ~2 us the original gains (0.05 / 0.001 on a
+ * 32-sample mean) were designed for. Those were too slow to follow crystal
+ * warm-up and thermal wander (us after a cold start, ~150 ns wander when
+ * settled). Kp 0.2 / Ki 0.02 on a 4-sample mean: ~9 s time constant, slightly
+ * underdamped; simulated against the measured noise ~20 ns rms vs ~360 ns. */
+#define SERVO_KP_SLOW 0.2
+#define SERVO_KI_SLOW 0.02
 #define SERVO_KD_SLOW 2.0
 #define SERVO_D_WINDOW 10 /* derivative smoothing samples */
 #define ADJ_SLEW_PPB_PER_S 100.0
@@ -371,7 +377,7 @@ _Static_assert(PTP_ANNOUNCE_DIV >= 1,
  * conditions, the 32-sample window gives ~0.35 µs RMS — adequate for sub-µs
  * lock. Memory: 256 bytes per averager. Cheap. */
 #define MEDIAN_WINDOW 9
-#define AVG_WINDOW 32
+#define AVG_WINDOW 4 /* was 32 (for ~2 us software-timestamped PPS) */
 
 /* ─── Lock-quality tracking (OLED screen 2) ───
  * Ratio of raw PPS samples within ±2 µs of the averaged baseline. Operates
@@ -3805,7 +3811,7 @@ static void servo_task(void *arg)
              * guarantees |phase| < 20 us, so a warm-up sample 100 us away is a glitch
              * edge. Ungated, one such sample poisoned the average and wedged the
              * servo 45 s later. */
-            int64_t reference = (g_avg_count >= 8)
+            int64_t reference = (g_avg_count >= (AVG_WINDOW < 8 ? AVG_WINDOW : 8))
                                     ? g_avg_sum / (int64_t)g_avg_count
                                     : 0;
 
