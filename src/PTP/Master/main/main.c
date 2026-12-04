@@ -5947,6 +5947,94 @@ static void on_link_down(void)
      * link state separately. */
 }
 
+/* ─── Energy-Efficient Ethernet (802.3az) check ───
+ * With EEE negotiated, the link drops into Low Power Idle between frames and
+ * the wake-up adds several us of variable latency to the next frame (our
+ * Sync / Delay_Resp, the client's Delay_Req), which hardware timestamps at the
+ * MAC cannot see. On every link-up read the PHY's EEE registers through the
+ * clause-45-over-22 MMD window (regs 13/14); if EEE was negotiated, clear our
+ * advertisement and restart autonegotiation once. */
+typedef struct
+{
+    bool checked;       /* registers read at least once */
+    bool mmd_ok;        /* MMD access window answered sanely */
+    uint16_t phy_id1, phy_id2;
+    uint16_t cap;       /* MMD 3.20 EEE capability */
+    uint16_t adv;       /* MMD 7.60 our EEE advertisement */
+    uint16_t lp;        /* MMD 7.61 link partner EEE ability */
+    uint16_t pcs_stat;  /* MMD 3.1 PCS status 1 (LPI bits 8..11, latched) */
+    bool active;        /* EEE (100BASE-TX) negotiated at the last check */
+    bool disabled;      /* we cleared the advertisement */
+} eee_info_t;
+static eee_info_t g_eee = {0};
+
+static bool phy_reg_rd(uint32_t reg, uint16_t *val)
+{
+    uint32_t v = 0;
+    esp_eth_phy_reg_rw_data_t d = {.reg_addr = reg, .reg_value_p = &v};
+    if (esp_eth_ioctl(g_eth_hndl, ETH_CMD_READ_PHY_REG, &d) != ESP_OK)
+        return false;
+    *val = (uint16_t)v;
+    return true;
+}
+
+static bool phy_reg_wr(uint32_t reg, uint16_t val)
+{
+    uint32_t v = val;
+    esp_eth_phy_reg_rw_data_t d = {.reg_addr = reg, .reg_value_p = &v};
+    return esp_eth_ioctl(g_eth_hndl, ETH_CMD_WRITE_PHY_REG, &d) == ESP_OK;
+}
+
+/* Clause-22 indirect MMD access: 13 = control (devad, function), 14 = addr/data */
+static bool phy_mmd_rd(uint16_t devad, uint16_t reg, uint16_t *val)
+{
+    return phy_reg_wr(13, devad) && phy_reg_wr(14, reg) &&
+           phy_reg_wr(13, 0x4000 | devad) && phy_reg_rd(14, val);
+}
+
+static bool phy_mmd_wr(uint16_t devad, uint16_t reg, uint16_t val)
+{
+    return phy_reg_wr(13, devad) && phy_reg_wr(14, reg) &&
+           phy_reg_wr(13, 0x4000 | devad) && phy_reg_wr(14, val);
+}
+
+static void eee_check(void)
+{
+    eee_info_t e = g_eee;
+    phy_reg_rd(2, &e.phy_id1);
+    phy_reg_rd(3, &e.phy_id2);
+    uint16_t ctl = 0;
+    /* Sanity check the MMD window: reg 13 must read back what we wrote. */
+    e.mmd_ok = phy_reg_wr(13, 0x0007) && phy_reg_rd(13, &ctl) && (ctl & 0xC01F) == 0x0007;
+    if (e.mmd_ok)
+    {
+        e.mmd_ok = phy_mmd_rd(3, 20, &e.cap) && phy_mmd_rd(7, 60, &e.adv) &&
+                   phy_mmd_rd(7, 61, &e.lp) && phy_mmd_rd(3, 1, &e.pcs_stat);
+        /* A PHY without MMD support tends to return all-ones or echo the address */
+        if (e.cap == 0xFFFF || e.cap == 20)
+            e.mmd_ok = false;
+    }
+    phy_reg_wr(13, 0); /* leave the window idle */
+    e.checked = true;
+    e.active = e.mmd_ok && (e.adv & 0x0002) && (e.lp & 0x0002); /* bit 1 = 100BASE-TX EEE */
+    ESP_LOGI("EEE", "PHY id %04x:%04x mmd=%s cap=0x%04x adv=0x%04x lp=0x%04x pcs1=0x%04x -> EEE %s",
+             e.phy_id1, e.phy_id2, e.mmd_ok ? "ok" : "n/a", e.cap, e.adv, e.lp, e.pcs_stat,
+             e.active ? "NEGOTIATED" : "off");
+    if (e.active && !e.disabled)
+    {
+        ESP_LOGW("EEE", "EEE negotiated with link partner -- clearing advertisement and "
+                        "restarting autonegotiation (LPI wake-up adds timing jitter)");
+        uint16_t bmcr = 0;
+        if (phy_mmd_wr(7, 60, 0) && phy_reg_rd(0, &bmcr))
+        {
+            phy_reg_wr(13, 0);
+            phy_reg_wr(0, bmcr | 0x0200); /* BMCR: restart autonegotiation */
+            e.disabled = true;
+        }
+    }
+    g_eee = e;
+}
+
 static void eth_event_handler(void *arg, esp_event_base_t base,
                               int32_t id, void *data)
 {
@@ -5954,6 +6042,7 @@ static void eth_event_handler(void *arg, esp_event_base_t base,
     {
     case ETHERNET_EVENT_CONNECTED:
         on_link_up();
+        eee_check();
         break;
     case ETHERNET_EVENT_DISCONNECTED:
         on_link_down();

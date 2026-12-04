@@ -631,6 +631,15 @@ static esp_err_t status_handler(httpd_req_t *req)
         g_ntp_running ? "true" : "false", g_ntp_requests, g_ntp_unsync_replies,
         g_ntp_dropped, ntp_active_clients());
 
+    {
+        eee_info_t e = g_eee;
+        off = web_append(buf, BUF_SZ, off,
+            "\"eee\":{\"checked\":%s,\"mmd_ok\":%s,\"phy_id\":\"%04x:%04x\",\"cap\":%u,\"adv\":%u,"
+            "\"lp\":%u,\"pcs_status1\":%u,\"active\":%s,\"disabled_by_fw\":%s},",
+            e.checked ? "true" : "false", e.mmd_ok ? "true" : "false", e.phy_id1, e.phy_id2,
+            e.cap, e.adv, e.lp, e.pcs_stat, e.active ? "true" : "false", e.disabled ? "true" : "false");
+    }
+
     off = web_append(buf, BUF_SZ, off, "%s,", g_config_json);
 
     /* PTP traffic */
