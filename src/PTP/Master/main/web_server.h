@@ -852,8 +852,8 @@ static esp_err_t clients_handler(httpd_req_t *req)
  * --------------------------------------------------------------------------- */
 static esp_err_t offsets_handler(httpd_req_t *req)
 {
-    int32_t *v = (int32_t *)malloc(sizeof(g_off_hist));
-    const size_t BUF_SZ = OFFSET_HIST_LEN * 12 + 64;
+    int32_t *v = (int32_t *)malloc(2 * sizeof(g_off_hist));
+    const size_t BUF_SZ = 2 * OFFSET_HIST_LEN * 12 + 64;
     char *buf = (char *)malloc(BUF_SZ);
     if (!v || !buf)
     {
@@ -865,16 +865,23 @@ static esp_err_t offsets_handler(httpd_req_t *req)
     portENTER_CRITICAL(&g_off_hist_lock);
     uint16_t n = g_off_hist_count, head = g_off_hist_head;
     memcpy(v, g_off_hist, sizeof(g_off_hist));
+    memcpy(v + OFFSET_HIST_LEN, g_off_hist_raw, sizeof(g_off_hist_raw));
     portEXIT_CRITICAL(&g_off_hist_lock);
 
+    /* "values": servo (averaged) offset, "raw": unaveraged PPS offset */
     size_t off = web_append(buf, BUF_SZ, 0, "{\"interval_s\":1,\"values\":[");
-    for (uint16_t i = 0; i < n; i++)
+    for (int k = 0; k < 2; k++)
     {
-        int32_t x = v[(head + OFFSET_HIST_LEN - n + i) % OFFSET_HIST_LEN];
-        if (x == OFFSET_HIST_GAP)
-            off = web_append(buf, BUF_SZ, off, "%snull", i ? "," : "");
-        else
-            off = web_append(buf, BUF_SZ, off, "%s%ld", i ? "," : "", (long)x);
+        if (k)
+            off = web_append(buf, BUF_SZ, off, "],\"raw\":[");
+        for (uint16_t i = 0; i < n; i++)
+        {
+            int32_t x = v[k * OFFSET_HIST_LEN + (head + OFFSET_HIST_LEN - n + i) % OFFSET_HIST_LEN];
+            if (x == OFFSET_HIST_GAP)
+                off = web_append(buf, BUF_SZ, off, "%snull", i ? "," : "");
+            else
+                off = web_append(buf, BUF_SZ, off, "%s%ld", i ? "," : "", (long)x);
+        }
     }
     off = web_append(buf, BUF_SZ, off, "]}");
     free(v);

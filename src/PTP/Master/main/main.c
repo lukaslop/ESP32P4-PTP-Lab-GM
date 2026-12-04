@@ -74,6 +74,7 @@
 #include <driver/spi_master.h>
 #include <stdatomic.h>
 #include "esp_timer.h"
+#include "esp_private/esp_clk_tree_common.h" /* esp_clk_tree_enable_src (PHC on PLL_F80M) */
 #include "esp_heap_caps.h"
 #include "esp_flash.h"
 #include <inttypes.h>
@@ -702,6 +703,26 @@ static inline esp_err_t phc_ioctl(phc_cmd_t cmd, void *arg)
              * default of binary rollover. */
             eth_mac_ptp_config_t cfg = ETH_MAC_ESP_PTP_DEFAULT_CONFIG();
             cfg.roll_type = ETH_PTP_DIGITAL_ROLLOVER;
+            /* Clock the PHC from PLL_F80M (12.5 ns) with a 16 ns sub-second
+             * increment instead of the default XTAL (25 ns) / 40 ns: every
+             * hardware timestamp (Sync TX, Delay_Req RX, PPS) is quantised to
+             * the increment, so this cuts timestamp quantisation noise 2.5x.
+             * Fine-correction addend = 2^32 * 12.5 / 16 = 0.78 * 2^32, which
+             * leaves ample headroom for the servo's +-500 ppm range. */
+            cfg.clk_src = EMAC_PTP_CLK_SRC_PLL_F80M;
+            /* The EMAC driver only switches the PTP clock mux; PLL_F80M is a
+             * gated, refcounted root clock that nothing else is guaranteed
+             * to have enabled yet. Take one reference, once. */
+            static bool s_f80m_ref = false;
+            if (!s_f80m_ref)
+            {
+                esp_err_t ce = esp_clk_tree_enable_src(SOC_MOD_CLK_PLL_F80M, true);
+                if (ce != ESP_OK)
+                    return ce;
+                s_f80m_ref = true;
+            }
+            cfg.clk_src_period_ns = 12.5f;
+            cfg.required_accuracy_ns = 16;
             esp_err_t err = esp_eth_mac_ptp_enable(g_eth_mac, &cfg);
 #if CONFIG_PTP_G8275_2_ENABLE
             /* G.8275.2 port: also timestamp PTP over IPv4/UDP (see g8275_2.h).
@@ -796,8 +817,11 @@ static uint32_t g_pps_capture_seq = 0;
  * reads timer + PHC together and back-dates the PHC reading by the time that
  * elapsed since the edge. Removes ISR latency / flash-cache-miss jitter
  * (previously several us) from the servo input. */
-#define PPS_GPTIMER_HZ 40000000U               /* 25 ns per tick */
-#define PPS_GPTIMER_NS_PER_TICK (1000000000U / PPS_GPTIMER_HZ)
+/* 40 MHz is the GPTimer maximum: the prescaler must be >= 2 (timer_ll
+ * HAL_ASSERTs otherwise) and PLL_F80M is the fastest source on the P4. */
+#define PPS_GPTIMER_HZ 40000000U               /* 25 ns per tick (PLL_F80M / 2) */
+/* ticks -> ns without a 64-bit division (the ISR must not call into flash) */
+#define PPS_GPTIMER_TICKS_TO_NS(t) ((uint64_t)(t) * 25ULL)
 #define PPS_HW_MAX_LATENCY_NS 100000000ULL     /* > 100 ms -> treat capture as stale */
 static gptimer_handle_t g_pps_gptimer = NULL;
 static volatile bool g_pps_hw_capture = false;      /* last edge used the HW capture */
@@ -1027,6 +1051,8 @@ static int64_t g_last_lock_loss_ms = 0;  /* esp_timer ms, 0 = never */
 #define OFFSET_HIST_LEN 300
 #define OFFSET_HIST_GAP INT32_MIN
 static int32_t g_off_hist[OFFSET_HIST_LEN];
+static int32_t g_off_hist_raw[OFFSET_HIST_LEN]; /* unaveraged PPS offset, same indexing */
+static volatile int64_t g_last_raw_offset = 0;  /* last accepted raw PPS offset (servo_task) */
 static uint16_t g_off_hist_head = 0;  /* next write index */
 static uint16_t g_off_hist_count = 0;
 static portMUX_TYPE g_off_hist_lock = portMUX_INITIALIZER_UNLOCKED;
@@ -2819,7 +2845,7 @@ static void IRAM_ATTR pps_isr_handler(void *arg)
         gptimer_get_raw_count(g_pps_gptimer, &c2);
 
         uint64_t mid = c1 + (c2 - c1) / 2; /* timer value at the PHC read */
-        uint64_t lat_ns = (mid - cap) * PPS_GPTIMER_NS_PER_TICK;
+        uint64_t lat_ns = PPS_GPTIMER_TICKS_TO_NS(mid - cap);
         if (cap != 0 && mid >= cap && lat_ns < PPS_HW_MAX_LATENCY_NS)
         {
             /* Rate mismatch timer vs PHC (~30 ppm) is <1 ns over a typical
@@ -3856,6 +3882,7 @@ static void servo_task(void *arg)
                                   ? g_avg_ring[g_avg_idx]
                                   : 0;
             g_avg_ring[g_avg_idx] = raw_offset;
+            g_last_raw_offset = raw_offset;
             g_avg_idx = (g_avg_idx + 1) % AVG_WINDOW;
             if (g_avg_count < AVG_WINDOW)
             {
@@ -6314,18 +6341,19 @@ static void offset_hist_sample(void *arg)
         a = g_last_offset;
         b = g_last_offset;
     } while (a != b);
+    int64_t r;
+    do
+    {
+        r = g_last_raw_offset;
+        b = g_last_raw_offset;
+    } while (r != b);
     led_state_t st = atomic_load(&s_led_state);
-    int32_t v;
-    if (st != LED_STATE_LOCKED && st != LED_STATE_HOLDOVER)
-        v = OFFSET_HIST_GAP;
-    else if (a > INT32_MAX)
-        v = INT32_MAX;
-    else if (a <= INT32_MIN)
-        v = INT32_MIN + 1;
-    else
-        v = (int32_t)a;
+    bool gap = (st != LED_STATE_LOCKED && st != LED_STATE_HOLDOVER);
+    int32_t v = gap ? OFFSET_HIST_GAP : (a > INT32_MAX ? INT32_MAX : a <= INT32_MIN ? INT32_MIN + 1 : (int32_t)a);
+    int32_t vr = gap ? OFFSET_HIST_GAP : (r > INT32_MAX ? INT32_MAX : r <= INT32_MIN ? INT32_MIN + 1 : (int32_t)r);
     portENTER_CRITICAL(&g_off_hist_lock);
     g_off_hist[g_off_hist_head] = v;
+    g_off_hist_raw[g_off_hist_head] = vr;
     g_off_hist_head = (g_off_hist_head + 1) % OFFSET_HIST_LEN;
     if (g_off_hist_count < OFFSET_HIST_LEN)
         g_off_hist_count++;
