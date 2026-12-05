@@ -645,6 +645,26 @@ static esp_err_t status_handler(httpd_req_t *req)
         g_ntp_dropped, ntp_active_clients());
 
     {
+        const char *err = g_timing_error_step;
+#if CONFIG_PTP_GNSS_LG290P
+        lg290p_survey_t sv;
+        lg290p_get_survey(&sv);
+        off = web_append(buf, BUF_SZ, off,
+            "\"gnss_module\":{\"name\":\"LG290P\",\"state\":\"%s\",\"error_step\":%s%s%s,"
+            "\"version\":\"%s\",\"baud\":%" PRIu32 ",\"survey\":{\"valid\":%d,\"obs\":%" PRIu32
+            ",\"min_obs\":%" PRIu32 ",\"mean_acc_m\":%.3f,\"age_ms\":%lld}},",
+            lg290p_state(), err ? "\"" : "", err ? err : "null", err ? "\"" : "",
+            lg290p_version(), lg290p_baud(), sv.valid, sv.obs, sv.cfg_dur, sv.mean_acc_m,
+            (long long)sv.age_ms);
+#else
+        off = web_append(buf, BUF_SZ, off,
+            "\"gnss_module\":{\"name\":\"%s\",\"state\":\"%s\",\"error_step\":%s%s%s},",
+            GNSS_MODULE_NAME,
+            err ? "error" : (g_timing_config_ok ? "ready" : (initialization_sequence_done ? "done" : "configure")),
+            err ? "\"" : "", err ? err : "null", err ? "\"" : "");
+#endif
+    }
+    {
         eee_info_t e = g_eee;
         off = web_append(buf, BUF_SZ, off,
             "\"eee\":{\"checked\":%s,\"mmd_ok\":%s,\"phy_id\":\"%04x:%04x\",\"cap\":%u,\"adv\":%u,"

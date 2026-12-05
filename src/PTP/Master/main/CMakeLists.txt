@@ -1,7 +1,15 @@
+# Only the selected GNSS configurator is built (both define the shared
+# initialization_sequence_done / g_timing_* symbols), see gnss_module.h.
+if(CONFIG_PTP_GNSS_LG290P)
+    set(GNSS_SRC "lg290p_timing.c")
+else()
+    set(GNSS_SRC "allystar_timing.c")
+endif()
+
 idf_component_register(
     SRCS
         "main.c"
-        "allystar_timing.c"
+        "${GNSS_SRC}"
     INCLUDE_DIRS "."
     REQUIRES
         # networking stack

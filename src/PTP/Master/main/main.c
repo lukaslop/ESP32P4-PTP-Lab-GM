@@ -123,7 +123,7 @@
 
 #include "u8g2_esp32_hal.h"
 
-#include "allystar_timing.h"
+#include "gnss_module.h" /* TAU1201 or LG290P configurator (Kconfig) */
 #include "mac_hostname.h" /* deterministic MAC -> hostname (components/mac_hostname) */
 
 /* ═════════════════════════════════════════════════════════════════════════
@@ -213,7 +213,7 @@ _Static_assert(PTP_ANNOUNCE_DIV >= 1,
 
 /* ─── GNSS UART + PPS pins ─── */
 #define GNSS_UART_NUM UART_NUM_1
-#define GNSS_UART_BAUD 115200
+#define GNSS_UART_BAUD CONFIG_PTP_GNSS_BAUD /* LG290P: initial value, auto-detected */
 #define GNSS_TX_PIN 33
 #define GNSS_RX_PIN 32
 #define PPS_GPIO 20
@@ -4085,9 +4085,9 @@ static void gnss_task(void *arg)
          * (success OR failure), skip the call entirely; the direct
          * flag-check avoids the function call across the translation-unit
          * boundary. */
-        if (!initialization_sequence_done)
+        if (GNSS_FEED_ALWAYS || !initialization_sequence_done)
         {
-            allystar_timing_feed_data(chunk, (size_t)len);
+            gnss_timing_feed(chunk, (size_t)len);
         }
 
         for (int ci = 0; ci < len; ci++)
@@ -4103,7 +4103,10 @@ static void gnss_task(void *arg)
                  * parsed. Binary Allystar frames and boot-time partial
                  * lines land here too and are dropped without logging
                  * (see nmea_checksum_ok). */
-                if (nmea_checksum_ok(line))
+                /* Proprietary sentences ($P...: LG290P PQTM replies such as
+                 * "$PQTMCFGMSGRATE,OK,GSA,1") are handled by the configurator;
+                 * keep them away from the strstr() dispatch below. */
+                if (nmea_checksum_ok(line) && strncmp(line, "$P", 2) != 0)
                 {
                     if (strstr(line, "ZDA"))
                     {
@@ -5708,19 +5711,37 @@ static void render_screen_timing_cfg(void)
         u8g2_SetFont(&u8g2, u8g2_font_7x14B_tf);
         u8g2_DrawStr(&u8g2, 0, 30, "READY");
         u8g2_SetFont(&u8g2, u8g2_font_6x10_tf);
+#if CONFIG_PTP_GNSS_LG290P
+        u8g2_DrawStr(&u8g2, 0, 46, "LG290P configured");
+        snprintf(buf, sizeof(buf), "%.21s", lg290p_version());
+        u8g2_DrawStr(&u8g2, 0, 58, buf);
+#else
         u8g2_DrawStr(&u8g2, 0, 46, "Survey complete");
         u8g2_DrawStr(&u8g2, 0, 58, "Module in RAM mode");
+#endif
     }
     else
     {
         u8g2_SetFont(&u8g2, u8g2_font_7x14B_tf);
         u8g2_DrawStr(&u8g2, 0, 30, "RUNNING");
         u8g2_SetFont(&u8g2, u8g2_font_6x10_tf);
-        u8g2_DrawStr(&u8g2, 0, 46, "Configuring TAU1201");
+#if CONFIG_PTP_GNSS_LG290P
+        lg290p_survey_t sv;
+        lg290p_get_survey(&sv);
+        snprintf(buf, sizeof(buf), "LG290P: %s", lg290p_state());
+        u8g2_DrawStr(&u8g2, 0, 46, buf);
+        if (sv.valid >= 1)
+        {
+            snprintf(buf, sizeof(buf), "%lu/%lus acc %.2fm", (unsigned long)sv.obs,
+                     (unsigned long)sv.cfg_dur, sv.mean_acc_m);
+            u8g2_DrawStr(&u8g2, 0, 58, buf);
+        }
+#else
+        u8g2_DrawStr(&u8g2, 0, 46, "Configuring " GNSS_MODULE_NAME);
 
         /* Format the configured survey duration sensibly: minutes if it's a
          * whole number of minutes, otherwise mm:ss. */
-        unsigned secs = ALLYSTAR_SURVEY_MAX_SECONDS;
+        unsigned secs = GNSS_SURVEY_SECONDS;
         if (secs % 60 == 0)
         {
             snprintf(buf, sizeof(buf), "Survey ~%u min", secs / 60);
@@ -5734,6 +5755,7 @@ static void render_screen_timing_cfg(void)
             snprintf(buf, sizeof(buf), "Survey ~%u sec", secs);
         }
         u8g2_DrawStr(&u8g2, 0, 58, buf);
+#endif
     }
 }
 
@@ -6264,7 +6286,7 @@ static void gnss_uart_init(void)
         .flow_ctrl = UART_HW_FLOWCTRL_DISABLE,
     };
 
-    uart_driver_install(GNSS_UART_NUM, 2048, 0, 0, NULL, 0);
+    uart_driver_install(GNSS_UART_NUM, 4096, 0, 0, NULL, 0); /* LG290P: 460800 baud */
     uart_param_config(GNSS_UART_NUM, &cfg);
     uart_set_pin(GNSS_UART_NUM, GNSS_TX_PIN, GNSS_RX_PIN,
                  UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE);
@@ -6672,7 +6694,7 @@ void app_main(void)
      * shares the GNSS UART RX stream via allystar_timing_feed_data() which is
      * called from gnss_task. Fails are reported via the callback and the
      * OLED auto-jumps to screen 5. */
-    initialize_allystar_timing_service(timing_config_error_cb);
+    gnss_timing_start(timing_config_error_cb);
 
     /* (DHCP-fallback semaphores + task were created earlier, before
      * esp_eth_start — see the ordering comment there.) */

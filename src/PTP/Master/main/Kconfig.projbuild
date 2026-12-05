@@ -36,6 +36,84 @@ menu "PTP Grandmaster Configuration"
         help
             G.8275.2 uses domains 44-63, default 44. Clients must use the same.
 
+    choice PTP_GNSS_MODULE
+        prompt "GNSS receiver"
+        default PTP_GNSS_TAU1201
+        help
+            Which GNSS module is connected to UART1 (module TX -> GPIO32,
+            module RX <- GPIO33, PPS -> GPIO20). Selects the configurator that
+            puts the module into timing operation at boot.
+
+        config PTP_GNSS_TAU1201
+            bool "Allystar TAU1201"
+        config PTP_GNSS_LG290P
+            bool "Quectel LG290P"
+    endchoice
+
+    config PTP_GNSS_BAUD
+        int "GNSS UART baud rate"
+        default 460800 if PTP_GNSS_LG290P
+        default 115200
+        help
+            TAU1201: the baud rate used. LG290P: tried first; the firmware
+            also probes 460800/115200/921600/230400/9600 and uses whichever
+            the module answers on.
+
+    choice PTP_LG290P_POSITION
+        prompt "LG290P antenna position"
+        depends on PTP_GNSS_LG290P
+        default PTP_LG290P_POS_SURVEY
+        help
+            A timing receiver with a known antenna position only has to solve
+            for time, which makes the PPS more accurate. Survey-in and fixed
+            position put the module into base-station mode (required by
+            PQTMCFGSVIN); the firmware re-enables NMEA and turns RTCM off.
+
+        config PTP_LG290P_POS_SURVEY
+            bool "Survey-in at every start"
+        config PTP_LG290P_POS_FIXED
+            bool "Fixed position (ECEF coordinates)"
+        config PTP_LG290P_POS_ROVER
+            bool "None (rover / navigation mode)"
+    endchoice
+
+    config PTP_LG290P_SURVEY_MIN_S
+        int "LG290P survey-in: minimum observations (s at 1 Hz)"
+        depends on PTP_LG290P_POS_SURVEY
+        range 1 86400
+        default 1800
+
+    config PTP_LG290P_SURVEY_ACC_CM
+        int "LG290P survey-in: 3D accuracy limit in cm (0 = none)"
+        depends on PTP_LG290P_POS_SURVEY
+        range 0 100000
+        default 0
+        help
+            Survey-in only completes when the mean position accuracy is below
+            this limit. 0 = only the minimum observation count matters.
+
+    config PTP_LG290P_FIXED_ECEF
+        string "LG290P fixed position: ECEF X,Y,Z in metres"
+        depends on PTP_LG290P_POS_FIXED
+        default ""
+        help
+            WGS84 ECEF coordinates, e.g. "4012345.1234,512345.5678,4912345.9012".
+            After a survey-in the log prints the surveyed value in this format.
+
+    config PTP_LG290P_ELEV_MASK
+        int "LG290P elevation mask (degrees)"
+        depends on PTP_GNSS_LG290P
+        range 0 60
+        default 10
+        help
+            Satellites below this elevation are not used (module default 5).
+            Low satellites are the main source of multipath errors.
+
+    config PTP_LG290P_PPS_FIX_ONLY
+        bool "LG290P: PPS only with a valid fix"
+        depends on PTP_GNSS_LG290P
+        default y
+
     config PTP_G8275_1_ENABLE
         bool "Serve ITU-T G.8275.1 (Layer-2 multicast, full on-path support)"
         default y

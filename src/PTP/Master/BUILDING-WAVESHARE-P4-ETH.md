@@ -38,6 +38,27 @@ and OTA is disabled, so don't OTA-flash such a build unless you have USB.
 
 Other settings are `#define`s near the top of `main/main.c` (e.g. `PTP_DOMAIN`).
 
+## GNSS module (TAU1201 or LG290P)
+
+`idf.py menuconfig` -> **PTP Grandmaster Configuration** -> **GNSS receiver**.
+
+- **Allystar TAU1201** (default): configured in RAM every boot (`main/allystar_timing.c`).
+- **Quectel LG290P** (`main/lg290p_timing.c`): the baud rate is auto-detected
+  (`CONFIG_PTP_GNSS_BAUD` first, then 460800/115200/921600/230400/9600). Every
+  setting is read back and only written if it differs; then the module saves
+  to its flash and resets once. Options:
+  - antenna position: survey-in at every start (default, `CONFIG_PTP_LG290P_SURVEY_MIN_S`
+    observations, optional accuracy limit), fixed ECEF position
+    (`CONFIG_PTP_LG290P_FIXED_ECEF="X,Y,Z"`, printed in the log after a survey),
+    or rover. Survey-in and fixed position need base-station mode; the firmware
+    re-enables NMEA (RMC/GGA/GSV/GSA/ZDA) and switches RTCM off on the UART.
+  - elevation mask (default 10 deg), PPS only with a fix (default on).
+  - status: `/api/status` -> `gnss_module` (state, firmware, baud, survey
+    progress) and the "TIMING CFG" display screen.
+
+  Breakout wiring: 5V and GND for power, module TXD -> GPIO32, module RXD <-
+  GPIO33 (any of its UARTs; the dedicated UART header is easiest), PPS -> GPIO20.
+
 ## Wiring (Waveshare ESP32-P4-ETH header)
 
 | Function            | GPIO | Notes                                   |
