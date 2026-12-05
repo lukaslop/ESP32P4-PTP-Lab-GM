@@ -658,8 +658,8 @@ static esp_err_t status_handler(httpd_req_t *req)
             (long long)sv.age_ms);
 #else
         off = web_append(buf, BUF_SZ, off,
-            "\"gnss_module\":{\"name\":\"%s\",\"state\":\"%s\",\"error_step\":%s%s%s},",
-            GNSS_MODULE_NAME,
+            "\"gnss_module\":{\"name\":\"%s\",\"baud\":%" PRIu32 ",\"state\":\"%s\",\"error_step\":%s%s%s},",
+            GNSS_MODULE_NAME, allystar_timing_baud(),
             err ? "error" : (g_timing_config_ok ? "ready" : (initialization_sequence_done ? "done" : "configure")),
             err ? "\"" : "", err ? err : "null", err ? "\"" : "");
 #endif

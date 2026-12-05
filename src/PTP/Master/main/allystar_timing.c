@@ -77,6 +77,7 @@
 #include "driver/uart.h"   /* ESP-IDF's serial-port (UART) driver */
 #include "esp_log.h"       /* ESP_LOGI/ESP_LOGW/ESP_LOGE: tagged console logging */
 #include "esp_timer.h"      /* esp_timer_get_time(): microsecond-resolution clock */
+#include "sdkconfig.h"     /* CONFIG_PTP_GNSS_BAUD */
 
 #include "allystar_timing.h"
 
@@ -196,6 +197,7 @@ static const char *TAG = "ALLYSTAR_TIMING";  /* prefixes every log line from thi
 
 /* SubIDs for the specific messages this file sends/receives. */
 #define NAV_POSLLH      0x02   /* position report: lat/lon/height + accuracy */
+#define CFG_PRT         0x00   /* port configuration (baud rate), spec §5.4.1 */
 #define CFG_PPS         0x07   /* configure the 1-pulse-per-second output   */
 #define CFG_DOP         0x0A   /* set DOP (fix-quality) acceptance limits   */
 #define CFG_ELEV        0x0B   /* set minimum satellite elevation to use    */
@@ -348,6 +350,14 @@ static bool send_ubp_packet(uint8_t group_id, uint8_t sub_id,
  *   8  CK_B → dispatch
  */
 
+/* Baud-rate detection / switching (see detect_baud / switch_baud) */
+static volatile uint32_t nmea_valid_lines = 0; /* NMEA lines with a valid checksum */
+static volatile uint32_t prt_baud[2] = {0, 0}; /* last polled CFG-PRT per UART port */
+static volatile uint32_t current_baud = 0;     /* rate the link runs at, 0 = unknown */
+static char nmea_line[100];
+static size_t nmea_len = 0;
+static bool nmea_in = false;
+
 #define PARSER_MAX_PAYLOAD  256
 
 static struct {
@@ -375,6 +385,15 @@ static void parser_dispatch_frame(void)
         last_ack_sub   = parser.payload[1];
         last_cmd_acked = (parser.sub == ACK_ACK);
         xSemaphoreGive(ack_sem);
+    } else if (parser.group == CLS_CFG && parser.sub == CFG_PRT && parser.len == 8) {
+        /* Polled CFG-PRT (§5.4.1): portID, 3 reserved, U4 baudrate (LE) */
+        uint8_t port = parser.payload[0];
+        if (port < 2) {
+            prt_baud[port] = ((uint32_t)parser.payload[4])
+                           | ((uint32_t)parser.payload[5] << 8)
+                           | ((uint32_t)parser.payload[6] << 16)
+                           | ((uint32_t)parser.payload[7] << 24);
+        }
     } else if (parser.group == CLS_NAV && parser.sub == NAV_POSLLH
                && parser.len == 28) {
         /* Payload §5.1.2:
@@ -566,9 +585,118 @@ void allystar_timing_feed_data(const uint8_t *buffer, size_t length)
         buffer == NULL || length == 0) {
         return;
     }
+    /* Count NMEA lines with a valid checksum: baud-rate detection uses this
+     * (the TAU1201 always outputs NMEA). */
+    for (size_t i = 0; i < length; i++) {
+        char c = (char)buffer[i];
+        if (c == '$') { nmea_in = true; nmea_len = 0; }
+        if (!nmea_in) continue;
+        if (c == '\r' || c == '\n') {
+            nmea_line[nmea_len] = 0;
+            nmea_in = false;
+            char *star = strrchr(nmea_line, '*');
+            if (star && star[1] && star[2]) {
+                uint8_t x = 0;
+                for (char *q = nmea_line + 1; q < star; q++) x ^= (uint8_t)*q;
+                char hex[3] = {star[1], star[2], 0};
+                if (strtoul(hex, NULL, 16) == x) nmea_valid_lines++;
+            }
+        } else if (nmea_len < sizeof(nmea_line) - 1) {
+            nmea_line[nmea_len++] = c;
+        } else {
+            nmea_in = false;
+        }
+    }
     /* Non-blocking; if the buffer is full we silently drop. Worst case is
      * we miss an ACK and retry. */
     xStreamBufferSend(timing_stream, buffer, length, 0);
+}
+
+/* ============================ Baud rate ================================== */
+/* Find the rate the module talks at (it may have been configured to a
+ * non-default rate and saved before), then move it to CONFIG_PTP_GNSS_BAUD.
+ * The change is NOT saved (CFG-CFG) - this configurator stays RAM-only; the
+ * module is powered from the board, and when only the ESP32 restarts (OTA)
+ * detection simply finds the already-switched rate again. */
+
+/* True when >= 2 valid NMEA lines arrive within window_ms at the current rate. */
+static bool nmea_flowing(uint32_t window_ms)
+{
+    drain_stream_into_parser(50);
+    uint32_t n0 = nmea_valid_lines;
+    TickType_t deadline = xTaskGetTickCount() + pdMS_TO_TICKS(window_ms);
+    while (xTaskGetTickCount() < deadline) {
+        drain_stream_into_parser(20);
+        if (nmea_valid_lines - n0 >= 2) return true;
+    }
+    return false;
+}
+
+static bool detect_baud(void)
+{
+    static const uint32_t cand[] = {CONFIG_PTP_GNSS_BAUD, 115200, 460800, 921600,
+                                    230400, 9600, 38400, 57600, 19200, 4800};
+    for (size_t i = 0; i < sizeof(cand) / sizeof(cand[0]); i++) {
+        bool dup = false;
+        for (size_t j = 0; j < i; j++) dup |= cand[j] == cand[i];
+        if (dup) continue;
+        uart_set_baudrate(EX_UART_NUM, cand[i]);
+        vTaskDelay(pdMS_TO_TICKS(100));
+        if (nmea_flowing(1500)) {
+            current_baud = cand[i];
+            return true;
+        }
+    }
+    return false;
+}
+
+static void switch_baud(void)
+{
+    const uint32_t want = CONFIG_PTP_GNSS_BAUD, old = current_baud;
+    if (old == want || old == 0) return;
+
+    /* Which module UART are we on? Poll both; ours reports the current rate. */
+    prt_baud[0] = prt_baud[1] = 0;
+    for (uint8_t port = 0; port < 2; port++) {
+        send_ubp_packet(CLS_CFG, CFG_PRT, &port, 1);
+        drain_stream_into_parser(300);
+    }
+    bool set_port[2] = {prt_baud[0] == old, prt_baud[1] == old};
+    if (!set_port[0] && !set_port[1]) {
+        /* No (matching) answer: set both, the other port is unused here. */
+        ESP_LOGW(TAG, "CFG-PRT poll: UART0=%lu UART1=%lu, setting both",
+                 (unsigned long)prt_baud[0], (unsigned long)prt_baud[1]);
+        set_port[0] = set_port[1] = true;
+    }
+    ESP_LOGI(TAG, "switching UART %lu -> %lu baud", (unsigned long)old, (unsigned long)want);
+    for (int port = 1; port >= 0; port--) { /* ours last if both */
+        if (!set_port[port]) continue;
+        uint8_t p[8] = {(uint8_t)port, 0, 0, 0,
+                        (uint8_t)(want & 0xFF), (uint8_t)((want >> 8) & 0xFF),
+                        (uint8_t)((want >> 16) & 0xFF), (uint8_t)((want >> 24) & 0xFF)};
+        send_ubp_packet(CLS_CFG, CFG_PRT, p, sizeof(p));
+        drain_stream_into_parser(150);
+    }
+    vTaskDelay(pdMS_TO_TICKS(100));
+    uart_set_baudrate(EX_UART_NUM, want);
+    vTaskDelay(pdMS_TO_TICKS(100));
+    if (nmea_flowing(2500)) {
+        current_baud = want;
+        ESP_LOGI(TAG, "now at %lu baud (RAM only, not saved)", (unsigned long)want);
+        return;
+    }
+    ESP_LOGW(TAG, "no NMEA at %lu baud, staying at %lu", (unsigned long)want, (unsigned long)old);
+    uart_set_baudrate(EX_UART_NUM, old);
+    vTaskDelay(pdMS_TO_TICKS(100));
+    if (!nmea_flowing(2500) && !detect_baud()) {
+        current_baud = 0;
+        ESP_LOGE(TAG, "module lost after baud switch attempt");
+    }
+}
+
+uint32_t allystar_timing_baud(void)
+{
+    return current_baud;
 }
 
 /* ============================ Sequence task ============================== */
@@ -746,6 +874,18 @@ static bool run_survey(void)
 static void allystar_timing_sequence_task(void *pv)
 {
     (void)pv;   /* unused FreeRTOS task parameter */
+
+    /* -------- Baud rate: find the module, move it to the configured rate -------- */
+    for (int round = 0; !detect_baud(); round++) {
+        if (round == 0) {
+            g_timing_error_step = "NO-NMEA";
+            ESP_LOGW(TAG, "no NMEA at any baud rate - check wiring (module TX -> GPIO32)");
+        }
+        vTaskDelay(pdMS_TO_TICKS(2000));
+    }
+    g_timing_error_step = NULL;
+    ESP_LOGI(TAG, "module found at %lu baud", (unsigned long)current_baud);
+    switch_baud();
 
     /* -------- Phase A: send config that doesn't need a fix -------- */
 

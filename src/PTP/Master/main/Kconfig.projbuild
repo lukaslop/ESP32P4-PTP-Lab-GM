@@ -53,14 +53,16 @@ menu "PTP Grandmaster Configuration"
     config PTP_GNSS_BAUD
         int "GNSS UART baud rate"
         default 921600 if PTP_GNSS_LG290P
-        default 115200
+        default 460800
         help
-            TAU1201: the baud rate used. LG290P: target rate. The firmware
-            finds the module's current rate (this value first, then
-            460800/115200/921600/230400/9600), switches the module to this
-            rate if it differs and saves it in the module (falls back to the
-            old rate if the module does not answer at the new one).
-            LG290P rates: 9600, 115200, 230400, 460800, 921600.
+            Target rate. At boot the firmware finds the module's current rate
+            (this value first, then the common rates), switches the module to
+            this rate if it differs, and falls back to the old rate if the
+            module does not answer at the new one.
+            LG290P: the new rate is saved in the module; supported 9600,
+            115200, 230400, 460800, 921600.
+            TAU1201: switched in RAM only (CFG-PRT, not saved), like the rest
+            of its configuration; factory default 115200.
 
     choice PTP_LG290P_POSITION
         prompt "LG290P antenna position"

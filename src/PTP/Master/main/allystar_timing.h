@@ -76,6 +76,12 @@ void initialize_allystar_timing_service(allystar_timing_error_cb_t error_callbac
  */
 void allystar_timing_feed_data(const uint8_t *buffer, size_t length);
 
+/**
+ * Baud rate the GNSS link runs at (detected at boot, then switched to
+ * CONFIG_PTP_GNSS_BAUD in RAM). 0 until the module has been found.
+ */
+uint32_t allystar_timing_baud(void);
+
 #ifdef __cplusplus
 }
 #endif
