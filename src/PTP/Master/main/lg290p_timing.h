@@ -11,7 +11,8 @@
  *   $PQTMSAVEPAR         save to NVM,  $PQTMSRR  system reset
  *
  * Sequence (runs in its own task every boot, idempotent):
- *   1. Detect the module's baud rate (Kconfig value first, then the others).
+ *   1. Detect the module's baud rate (Kconfig value first, then the others)
+ *      and switch it to the Kconfig rate (saved in the module) if it differs.
  *   2. Receiver mode: base station when survey-in / fixed position is used
  *      (PQTMCFGSVIN only works in base mode), otherwise rover. A mode change
  *      needs save + reset.

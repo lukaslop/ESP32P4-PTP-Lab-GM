@@ -344,6 +344,42 @@ static bool detect_baud(void)
     return false;
 }
 
+/* Move the module (and our UART) to CONFIG_PTP_GNSS_BAUD if it runs at a
+ * different rate. Falls back to the old rate if the module does not answer
+ * at the new one, so a failed switch can never strand the link. The new
+ * rate is saved to NVM so the module starts with it next time. */
+static void switch_baud(void)
+{
+    const uint32_t want = CONFIG_PTP_GNSS_BAUD, old = s_baud;
+    if (old == want || old == 0)
+        return;
+    char set[48], resp[200];
+    snprintf(set, sizeof(set), "PQTMCFGUART,W,%lu", (unsigned long)want);
+    ESP_LOGI(TAG, "switching UART %lu -> %lu baud", (unsigned long)old, (unsigned long)want);
+    /* The OK may arrive at the old rate or not at all once the module has
+     * switched; either way the probe below decides. */
+    transact(set, resp, sizeof(resp), 300, 1);
+    vTaskDelay(pdMS_TO_TICKS(100));
+    uart_set_baudrate(LG_UART, want);
+    vTaskDelay(pdMS_TO_TICKS(200));
+    for (int i = 0; i < 5; i++)
+        if (transact("PQTMVERNO", resp, sizeof(resp), 400, 1) == 1)
+        {
+            s_baud = want;
+            if (transact("PQTMSAVEPAR", resp, sizeof(resp), 1000, RESP_TRIES) == 1)
+                ESP_LOGI(TAG, "now at %lu baud (saved)", (unsigned long)want);
+            else
+                ESP_LOGW(TAG, "now at %lu baud, but saving failed (reverts at power-up)",
+                         (unsigned long)want);
+            return;
+        }
+    ESP_LOGW(TAG, "no answer at %lu baud, staying at %lu", (unsigned long)want, (unsigned long)old);
+    uart_set_baudrate(LG_UART, old);
+    vTaskDelay(pdMS_TO_TICKS(200));
+    if (transact("PQTMVERNO", resp, sizeof(resp), 400, 3) != 1 && !detect_baud())
+        ESP_LOGE(TAG, "module lost after baud switch attempt");
+}
+
 /* Save to NVM, reset, and wait until the module answers again. */
 static bool save_and_reset(void)
 {
@@ -531,6 +567,7 @@ static void lg290p_task(void *arg)
     g_timing_error_step = NULL;
     ESP_LOGI(TAG, "found at %lu baud, firmware %s", (unsigned long)s_baud,
              s_version[0] ? s_version : "?");
+    switch_baud();
 
     s_state = "configure";
     bool changed = false;
