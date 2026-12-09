@@ -837,6 +837,17 @@ static uint32_t g_pps_capture_seq = 0;
 #define PPS_GPTIMER_TICKS_TO_NS(t) ((uint64_t)(t) * 25ULL)
 #define PPS_HW_MAX_LATENCY_NS 100000000ULL     /* > 100 ms -> treat capture as stale */
 static gptimer_handle_t g_pps_gptimer = NULL;
+#if CONFIG_PTP_PPS_CAPTURE_MCPWM
+#include "driver/mcpwm_cap.h"
+#include "hal/mcpwm_ll.h"
+/* MCPWM group 0 capture: channel 0 latches the PPS edge (GPIO), channel 1
+ * (no GPIO) is software-triggered for the timer->PHC brackets. ns per tick
+ * = 25 >> g_pps_mcpwm_shift (2: 160 MHz, 1: 80 MHz). */
+static mcpwm_dev_t *volatile g_pps_mcpwm = NULL;
+static int g_pps_mcpwm_shift = 2;
+#define PPS_MCPWM_CH_EDGE 0
+#define PPS_MCPWM_CH_SOFT 1
+#endif
 static volatile bool g_pps_hw_capture = false;      /* last edge used the HW capture */
 static volatile int32_t g_pps_isr_latency_ns = -1;  /* edge -> PHC read, last edge */
 static volatile uint32_t g_pps_hw_fallbacks = 0;    /* edges without a valid HW capture */
@@ -845,7 +856,7 @@ static volatile uint32_t g_pps_hw_fallbacks = 0;    /* edges without a valid HW 
  * of a single bracket) and the bracket widths. */
 #define PPS_BRACKETS 16 /* power of two: the ISR divides by shifting */
 static volatile int32_t g_pps_bracket_var_ns2 = -1; /* variance of one estimate, ns^2 */
-static volatile uint16_t g_pps_bracket_wmin = 0, g_pps_bracket_wmax = 0; /* timer ticks */
+static volatile uint16_t g_pps_bracket_wmin = 0, g_pps_bracket_wmax = 0; /* ns */
 
 static SemaphoreHandle_t g_pps_sem;
 
@@ -2860,6 +2871,64 @@ static void IRAM_ATTR pps_isr_handler(void *arg)
         return;
 
     uint64_t phc_ns;
+#if CONFIG_PTP_PPS_CAPTURE_MCPWM
+    if (g_pps_mcpwm != NULL)
+    {
+        mcpwm_dev_t *hw = g_pps_mcpwm;
+        const int sh = g_pps_mcpwm_shift;
+        uint32_t cap = mcpwm_ll_capture_get_value(hw, PPS_MCPWM_CH_EDGE);
+        /* Same averaging as the GPTimer path, but each estimate is directly
+         * "PHC time at the edge": PHC read minus (bracket midpoint - capture)
+         * converted to ns. 32-bit tick differences are wrap-safe (the timer
+         * wraps every 26.8 s at 160 MHz). */
+        int64_t first = 0, sum = 0, sumsq = 0;
+        uint32_t wmin = UINT32_MAX, wmax = 0, d1_first = 0;
+        for (int k = 0; k < PPS_BRACKETS; k++)
+        {
+            mcpwm_ll_trigger_soft_capture(hw, PPS_MCPWM_CH_SOFT);
+            uint32_t c1 = mcpwm_ll_capture_get_value(hw, PPS_MCPWM_CH_SOFT);
+            uint64_t p = phc_read_ns_fast();
+            mcpwm_ll_trigger_soft_capture(hw, PPS_MCPWM_CH_SOFT);
+            uint32_t c2 = mcpwm_ll_capture_get_value(hw, PPS_MCPWM_CH_SOFT);
+            uint32_t d1 = c1 - cap, d2 = c2 - cap;
+            /* midpoint - capture in ns = (d1 + d2) / 2 * (25 >> sh) */
+            int64_t est = (int64_t)p - (int64_t)((((uint64_t)d1 + d2) * 25ULL) >> (sh + 1));
+            if (k == 0)
+            {
+                first = est;
+                d1_first = d1;
+            }
+            int64_t d = est - first;
+            sum += d;
+            sumsq += d * d;
+            uint32_t w = c2 - c1;
+            if (w < wmin)
+                wmin = w;
+            if (w > wmax)
+                wmax = w;
+        }
+        int64_t mean_d = sum >> 4; /* PPS_BRACKETS == 16 */
+        uint64_t lat_ns = ((uint64_t)d1_first * 25ULL) >> sh;
+        if (lat_ns < PPS_HW_MAX_LATENCY_NS)
+        {
+            phc_ns = (uint64_t)(first + mean_d);
+            g_pps_isr_latency_ns = (int32_t)lat_ns;
+            g_pps_hw_capture = true;
+            int64_t var = (sumsq >> 4) - mean_d * mean_d;
+            g_pps_bracket_var_ns2 = (int32_t)(var < 0 ? 0 : (var > 2000000 ? 2000000 : var));
+            uint32_t wmin_ns = (uint32_t)(((uint64_t)wmin * 25) >> sh), wmax_ns = (uint32_t)(((uint64_t)wmax * 25) >> sh);
+            g_pps_bracket_wmin = (uint16_t)(wmin_ns > 65535 ? 65535 : wmin_ns);
+            g_pps_bracket_wmax = (uint16_t)(wmax_ns > 65535 ? 65535 : wmax_ns);
+        }
+        else
+        {
+            phc_ns = phc_read_ns_fast(); /* stale capture: ISR-time reading */
+            g_pps_hw_capture = false;
+            g_pps_hw_fallbacks++;
+        }
+    }
+    else
+#endif
     if (g_pps_gptimer != NULL)
     {
         /* The ETM capture and gptimer_get_raw_count() share the same latch
@@ -2910,8 +2979,8 @@ static void IRAM_ATTR pps_isr_handler(void *arg)
             /* variance of a single estimate, kept for /api/status (sqrt there) */
             int64_t var = (sumsq >> 4) - mean_d * mean_d;
             g_pps_bracket_var_ns2 = (int32_t)(var < 0 ? 0 : (var > 2000000 ? 2000000 : var));
-            g_pps_bracket_wmin = (uint16_t)(wmin > 65535 ? 65535 : wmin);
-            g_pps_bracket_wmax = (uint16_t)(wmax > 65535 ? 65535 : wmax);
+            g_pps_bracket_wmin = (uint16_t)(wmin * 25 > 65535 ? 65535 : wmin * 25);
+            g_pps_bracket_wmax = (uint16_t)(wmax * 25 > 65535 ? 65535 : wmax * 25);
         }
         else
         {
@@ -6354,6 +6423,68 @@ static void pps_init(void)
 
     gpio_config(&io_conf);
 
+#if CONFIG_PTP_PPS_CAPTURE_MCPWM
+    /* Hardware edge capture: PPS rising edge -> MCPWM capture channel 0
+     * (160 MHz from PLL_F160M, same SPLL as the PHC's PLL_F80M). */
+    {
+        mcpwm_cap_timer_handle_t ctmr = NULL;
+        mcpwm_cap_channel_handle_t ch_edge = NULL, ch_soft = NULL;
+        const mcpwm_capture_timer_config_t tcfg = {
+            .group_id = 0,
+            .clk_src = MCPWM_CAPTURE_CLK_SRC_PLL160M,
+            .resolution_hz = 160000000,
+        };
+        const mcpwm_capture_channel_config_t ecfg = {
+            .gpio_num = PPS_GPIO,
+            .prescale = 1,
+            .flags = {.pos_edge = 1, .neg_edge = 0},
+        };
+        const mcpwm_capture_channel_config_t scfg = {
+            .gpio_num = -1,
+            .prescale = 1,
+            .flags = {.pos_edge = 1, .neg_edge = 0},
+        };
+        esp_err_t err;
+        uint32_t res = 0;
+        if ((err = mcpwm_new_capture_timer(&tcfg, &ctmr)) == ESP_OK &&
+            (err = mcpwm_new_capture_channel(ctmr, &ecfg, &ch_edge)) == ESP_OK &&
+            (err = mcpwm_new_capture_channel(ctmr, &scfg, &ch_soft)) == ESP_OK &&
+            (err = mcpwm_capture_channel_enable(ch_edge)) == ESP_OK &&
+            (err = mcpwm_capture_channel_enable(ch_soft)) == ESP_OK &&
+            (err = mcpwm_capture_timer_enable(ctmr)) == ESP_OK &&
+            (err = mcpwm_capture_timer_start(ctmr)) == ESP_OK &&
+            (err = mcpwm_capture_timer_get_resolution(ctmr, &res)) == ESP_OK &&
+            (res == 160000000 || res == 80000000))
+        {
+            /* The driver allocates channels in order on a fresh group; check
+             * that a soft trigger on channel 1 moves channel 1 only. */
+            mcpwm_dev_t *hw = MCPWM_LL_GET_HW(0);
+            uint32_t e0 = mcpwm_ll_capture_get_value(hw, PPS_MCPWM_CH_EDGE);
+            mcpwm_ll_trigger_soft_capture(hw, PPS_MCPWM_CH_SOFT);
+            uint32_t s1 = mcpwm_ll_capture_get_value(hw, PPS_MCPWM_CH_SOFT);
+            esp_rom_delay_us(10);
+            mcpwm_ll_trigger_soft_capture(hw, PPS_MCPWM_CH_SOFT);
+            uint32_t s2 = mcpwm_ll_capture_get_value(hw, PPS_MCPWM_CH_SOFT);
+            uint32_t e1 = mcpwm_ll_capture_get_value(hw, PPS_MCPWM_CH_EDGE);
+            uint32_t dt = s2 - s1; /* ~10 us worth of ticks */
+            if (e0 == e1 && dt > res / 200000 && dt < res / 50000)
+            {
+                g_pps_mcpwm_shift = (res == 160000000) ? 2 : 1;
+                g_pps_mcpwm = hw;
+                ESP_LOGI("PPS", "hardware edge capture enabled (MCPWM capture, %lu Hz)", (unsigned long)res);
+            }
+            else
+                ESP_LOGW("PPS", "MCPWM capture self-test failed (edge %lu/%lu, soft dt %lu), using GPTimer",
+                         (unsigned long)e0, (unsigned long)e1, (unsigned long)dt);
+        }
+        else
+            ESP_LOGW("PPS", "MCPWM capture unavailable (%s, %lu Hz), using GPTimer",
+                     esp_err_to_name(err), (unsigned long)res);
+        /* the capture channel reconfigured the pin: keep the GPIO interrupt */
+        gpio_set_intr_type(PPS_GPIO, GPIO_INTR_POSEDGE);
+    }
+    if (g_pps_mcpwm == NULL)
+#endif
     /* Hardware edge capture: PPS rising edge --ETM--> GPTimer capture. */
     {
         gptimer_handle_t tmr = NULL;

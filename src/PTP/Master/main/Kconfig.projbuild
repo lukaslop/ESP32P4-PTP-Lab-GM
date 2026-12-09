@@ -36,6 +36,20 @@ menu "PTP Grandmaster Configuration"
         help
             G.8275.2 uses domains 44-63, default 44. Clients must use the same.
 
+    choice PTP_PPS_CAPTURE
+        prompt "PPS edge capture timer"
+        default PTP_PPS_CAPTURE_GPTIMER
+        help
+            Hardware timer that latches the PPS edge. The ISR then maps the
+            latched tick count to PHC time (16 averaged bracketed reads), so
+            the timer resolution is the remaining quantisation step.
+
+        config PTP_PPS_CAPTURE_GPTIMER
+            bool "GPTimer via ETM (40 MHz, 25 ns)"
+        config PTP_PPS_CAPTURE_MCPWM
+            bool "MCPWM capture (160 MHz, 6.25 ns)"
+    endchoice
+
     choice PTP_GNSS_MODULE
         prompt "GNSS receiver"
         default PTP_GNSS_TAU1201

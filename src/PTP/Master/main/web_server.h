@@ -645,9 +645,13 @@ static esp_err_t status_handler(httpd_req_t *req)
         g_ntp_dropped, ntp_active_clients());
 
     off = web_append(buf, BUF_SZ, off,
-        "\"pps_bracket\":{\"n\":%d,\"single_sd_ns\":%.1f,\"width_min_ns\":%u,\"width_max_ns\":%u},",
+        "\"pps_bracket\":{\"timer\":\"%s\",\"n\":%d,\"single_sd_ns\":%.1f,\"width_min_ns\":%u,\"width_max_ns\":%u},",
+#if CONFIG_PTP_PPS_CAPTURE_MCPWM
+        g_pps_mcpwm ? (g_pps_mcpwm_shift == 2 ? "mcpwm-160MHz" : "mcpwm-80MHz") :
+#endif
+        (g_pps_gptimer ? "gptimer-40MHz" : "none"),
         PPS_BRACKETS, g_pps_bracket_var_ns2 >= 0 ? sqrt((double)g_pps_bracket_var_ns2) : -1.0,
-        (unsigned)g_pps_bracket_wmin * 25u, (unsigned)g_pps_bracket_wmax * 25u);
+        (unsigned)g_pps_bracket_wmin, (unsigned)g_pps_bracket_wmax);
 
     {
         const char *err = g_timing_error_step;
