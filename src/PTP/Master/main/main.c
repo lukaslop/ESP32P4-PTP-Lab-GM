@@ -840,6 +840,12 @@ static gptimer_handle_t g_pps_gptimer = NULL;
 static volatile bool g_pps_hw_capture = false;      /* last edge used the HW capture */
 static volatile int32_t g_pps_isr_latency_ns = -1;  /* edge -> PHC read, last edge */
 static volatile uint32_t g_pps_hw_fallbacks = 0;    /* edges without a valid HW capture */
+/* Timer->PHC mapping: PPS_BRACKETS bracketed PHC reads per edge, averaged.
+ * Diagnostics of the last edge: spread of the individual estimates (= error
+ * of a single bracket) and the bracket widths. */
+#define PPS_BRACKETS 16 /* power of two: the ISR divides by shifting */
+static volatile int32_t g_pps_bracket_var_ns2 = -1; /* variance of one estimate, ns^2 */
+static volatile uint16_t g_pps_bracket_wmin = 0, g_pps_bracket_wmax = 0; /* timer ticks */
 
 static SemaphoreHandle_t g_pps_sem;
 
@@ -2860,24 +2866,58 @@ static void IRAM_ATTR pps_isr_handler(void *arg)
          * register: read the edge capture FIRST. */
         uint64_t cap = 0, c1 = 0, c2 = 0;
         gptimer_get_captured_count(g_pps_gptimer, &cap);
-        gptimer_get_raw_count(g_pps_gptimer, &c1);
-        phc_ns = phc_read_ns_fast();
-        gptimer_get_raw_count(g_pps_gptimer, &c2);
 
-        uint64_t mid = c1 + (c2 - c1) / 2; /* timer value at the PHC read */
-        uint64_t lat_ns = PPS_GPTIMER_TICKS_TO_NS(mid - cap);
-        if (cap != 0 && mid >= cap && lat_ns < PPS_HW_MAX_LATENCY_NS)
+        /* Map timer ticks to PHC time. One bracketed PHC read gives
+         * offset = PHC - timer_ns(midpoint), but the midpoint assumption
+         * (both timer reads quantised to 25 ns, variable bus time of the
+         * PHC read) makes a single estimate noisy. Timer and PHC run from
+         * the same PLL_F80M, so over these few us the offset is constant to
+         * <1 ns: average PPS_BRACKETS estimates. All integer, shifts only
+         * (no libgcc division calls in the ISR). */
+        int64_t first = 0, sum = 0, sumsq = 0;
+        uint32_t wmin = UINT32_MAX, wmax = 0;
+        uint64_t mid_first = 0;
+        for (int k = 0; k < PPS_BRACKETS; k++)
         {
-            /* Rate mismatch timer vs PHC (~30 ppm) is <1 ns over a typical
-             * few-us latency and ~3 ns even for a 100 us latency. */
-            phc_ns -= lat_ns;
+            gptimer_get_raw_count(g_pps_gptimer, &c1);
+            uint64_t p = phc_read_ns_fast();
+            gptimer_get_raw_count(g_pps_gptimer, &c2);
+            /* timer ns at the midpoint = (c1 + c2) * 12.5 */
+            int64_t off = (int64_t)p - (int64_t)(((c1 + c2) * 25ULL) >> 1);
+            if (k == 0)
+            {
+                first = off;
+                mid_first = c1 + ((c2 - c1) >> 1);
+            }
+            int64_t d = off - first;
+            sum += d;
+            sumsq += d * d;
+            uint32_t w = (uint32_t)(c2 - c1);
+            if (w < wmin)
+                wmin = w;
+            if (w > wmax)
+                wmax = w;
+        }
+        int64_t mean_d = sum >> 4; /* PPS_BRACKETS == 16 */
+        int64_t offset = first + mean_d;
+
+        uint64_t lat_ns = PPS_GPTIMER_TICKS_TO_NS(mid_first - cap);
+        if (cap != 0 && mid_first >= cap && lat_ns < PPS_HW_MAX_LATENCY_NS)
+        {
+            phc_ns = (uint64_t)(offset + (int64_t)PPS_GPTIMER_TICKS_TO_NS(cap));
             g_pps_isr_latency_ns = (int32_t)lat_ns;
             g_pps_hw_capture = true;
+            /* variance of a single estimate, kept for /api/status (sqrt there) */
+            int64_t var = (sumsq >> 4) - mean_d * mean_d;
+            g_pps_bracket_var_ns2 = (int32_t)(var < 0 ? 0 : (var > 2000000 ? 2000000 : var));
+            g_pps_bracket_wmin = (uint16_t)(wmin > 65535 ? 65535 : wmin);
+            g_pps_bracket_wmax = (uint16_t)(wmax > 65535 ? 65535 : wmax);
         }
         else
         {
             /* No fresh capture (the latch still holds the previous ISR's
              * read, ~1 s old): fall back to the plain ISR-time reading. */
+            phc_ns = phc_read_ns_fast();
             g_pps_hw_capture = false;
             g_pps_hw_fallbacks++;
         }

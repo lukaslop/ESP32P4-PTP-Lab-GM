@@ -241,6 +241,9 @@ static esp_err_t metrics_handler(httpd_req_t *req)
     mw_g(w, "ptpgm_pps_hw_capture", "gauge", "Last PPS edge used the hardware (ETM) capture.", g_pps_hw_capture ? 1 : 0);
     mw_g(w, "ptpgm_pps_isr_latency_nanoseconds", "gauge", "PPS edge to ISR PHC read latency (subtracted).",
          g_pps_isr_latency_ns >= 0 ? g_pps_isr_latency_ns : NAN);
+    mw_g(w, "ptpgm_pps_bracket_single_sd_nanoseconds", "gauge",
+         "Spread of the individual timer->PHC mapping estimates at the last PPS edge (error of one bracket).",
+         g_pps_bracket_var_ns2 >= 0 ? sqrt((double)g_pps_bracket_var_ns2) : NAN);
     mw_g(w, "ptpgm_pps_hw_capture_fallbacks_total", "counter", "PPS edges without a valid hardware capture.", g_pps_hw_fallbacks);
     mw_g(w, "ptpgm_gnss_seconds_agree", "gauge", "Receiver second and PHC second agree.", g_seconds_agree ? 1 : 0);
     mw_g(w, "ptpgm_gnss_seconds_diff", "gauge", "Receiver second minus PHC second.", g_seconds_diff);

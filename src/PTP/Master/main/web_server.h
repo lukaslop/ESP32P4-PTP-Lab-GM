@@ -644,6 +644,11 @@ static esp_err_t status_handler(httpd_req_t *req)
         g_ntp_running ? "true" : "false", g_ntp_requests, g_ntp_unsync_replies,
         g_ntp_dropped, ntp_active_clients());
 
+    off = web_append(buf, BUF_SZ, off,
+        "\"pps_bracket\":{\"n\":%d,\"single_sd_ns\":%.1f,\"width_min_ns\":%u,\"width_max_ns\":%u},",
+        PPS_BRACKETS, g_pps_bracket_var_ns2 >= 0 ? sqrt((double)g_pps_bracket_var_ns2) : -1.0,
+        (unsigned)g_pps_bracket_wmin * 25u, (unsigned)g_pps_bracket_wmax * 25u);
+
     {
         const char *err = g_timing_error_step;
 #if CONFIG_PTP_GNSS_LG290P
