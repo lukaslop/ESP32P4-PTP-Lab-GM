@@ -123,6 +123,7 @@
 
 #include "u8g2_esp32_hal.h"
 
+#include <math.h>
 #include "gnss_module.h" /* TAU1201 or LG290P configurator (Kconfig) */
 #include "mac_hostname.h" /* deterministic MAC -> hostname (components/mac_hostname) */
 
@@ -1083,6 +1084,81 @@ static int64_t g_last_lock_loss_ms = 0;  /* esp_timer ms, 0 = never */
 static int32_t g_off_hist[OFFSET_HIST_LEN];
 static int32_t g_off_hist_raw[OFFSET_HIST_LEN]; /* unaveraged PPS offset, same indexing */
 static volatile int64_t g_last_raw_offset = 0;  /* last accepted raw PPS offset (servo_task) */
+
+#if CONFIG_PTP_GNSS_ZEDF9P
+/* PPS sawtooth correction from UBX-TIM-TP (see ubx_timing.h). The pulse at
+ * PHC (TAI) second S is GPS second S - 315964819 (GPS epoch 1980-01-06 is
+ * TAI 1970 + 315964800 + 19 s). The interface description does not give the
+ * sign convention of qErr, so the second-to-second noise of the uncorrected,
+ * "+qErr" and "-qErr" offsets is measured over QERR_WIN samples; in AUTO
+ * mode the quietest variant is applied (switching needs a 10 % margin). */
+#define QERR_WIN 64
+static volatile int g_qerr_sign = 0; /* applied: +1, -1, 0 = none */
+static volatile int32_t g_qerr_last_ps = 0;
+static volatile uint32_t g_qerr_matched = 0, g_qerr_missed = 0;
+static volatile float g_qerr_rms[3] = {NAN, NAN, NAN}; /* ns: none, plus, minus */
+
+static int64_t qerr_apply(uint64_t pps, int64_t raw)
+{
+    static double prev[3], acc[3];
+    static bool have_prev = false;
+    static int n = 0;
+    int64_t tai_s = ((int64_t)pps + 500000000LL) / 1000000000LL;
+    int64_t gps_s = tai_s - 315964819LL;
+    int32_t q;
+    if (gps_s < 0 || !ubx_qerr_lookup((uint32_t)((gps_s % 604800) * 1000), &q))
+    {
+        g_qerr_missed++;
+        have_prev = false;
+        return raw;
+    }
+    g_qerr_matched++;
+    g_qerr_last_ps = q;
+    double qn = q / 1000.0;
+    double v[3] = {(double)raw, raw + qn, raw - qn};
+    if (have_prev)
+    {
+        for (int i = 0; i < 3; i++)
+            acc[i] += (v[i] - prev[i]) * (v[i] - prev[i]);
+        n++;
+    }
+    memcpy(prev, v, sizeof(prev));
+    have_prev = true;
+    if (n >= QERR_WIN)
+    {
+        float r[3];
+        for (int i = 0; i < 3; i++)
+        {
+            r[i] = (float)sqrt(acc[i] / n / 2.0); /* per-sample noise estimate */
+            g_qerr_rms[i] = r[i];
+            acc[i] = 0;
+        }
+        n = 0;
+#if CONFIG_PTP_UBX_QERR_AUTO
+        int cur = g_qerr_sign == 0 ? 0 : (g_qerr_sign > 0 ? 1 : 2);
+        int best = 0;
+        for (int i = 1; i < 3; i++)
+            if (r[i] < r[best])
+                best = i;
+        if (best != cur && r[best] < 0.9f * r[cur])
+        {
+            g_qerr_sign = best == 0 ? 0 : (best == 1 ? 1 : -1);
+            ESP_LOGI("SERVO", "qErr correction: %s (noise none/plus/minus %.1f/%.1f/%.1f ns)",
+                     best == 0 ? "off" : (best == 1 ? "offset + qErr" : "offset - qErr"), r[0], r[1], r[2]);
+        }
+#endif
+    }
+#if CONFIG_PTP_UBX_QERR_PLUS
+    g_qerr_sign = 1;
+#elif CONFIG_PTP_UBX_QERR_MINUS
+    g_qerr_sign = -1;
+#elif CONFIG_PTP_UBX_QERR_OFF
+    g_qerr_sign = 0;
+#endif
+    int64_t qi = llround(qn);
+    return g_qerr_sign > 0 ? raw + qi : (g_qerr_sign < 0 ? raw - qi : raw);
+}
+#endif
 static uint16_t g_off_hist_head = 0;  /* next write index */
 static uint16_t g_off_hist_count = 0;
 static portMUX_TYPE g_off_hist_lock = portMUX_INITIALIZER_UNLOCKED;
@@ -3746,6 +3822,9 @@ static void servo_task(void *arg)
             if (!pps_plausible_snap)
                 continue; /* garbage PHC capture (see pps_task) */
             int64_t raw_offset = (int64_t)pps - (((int64_t)pps + 500000000LL) / 1000000000LL) * 1000000000LL;
+#if CONFIG_PTP_GNSS_ZEDF9P
+            raw_offset = qerr_apply(pps, raw_offset); /* PPS sawtooth correction */
+#endif
 
 #define HARD_REJECT_NS 100000LL /* 100 µs */
 #if HOLDOVER_FREEZE_FREQ

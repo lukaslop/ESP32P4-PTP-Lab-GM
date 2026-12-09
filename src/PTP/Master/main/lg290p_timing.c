@@ -155,7 +155,11 @@ static void handle_line(const char *l)
 {
     if (!checksum_ok(l))
         return;
-    s_valid_lines++;
+    /* An echo of our own query (e.g. "$PQTMVERNO*58", seen with some wiring
+     * or a module that is not powered yet) must not count as "module talks
+     * at this baud rate": PQTM replies always carry fields. */
+    if (!(strncmp(l, "$PQTM", 5) == 0 && strchr(l, ',') == NULL))
+        s_valid_lines++;
     portENTER_CRITICAL(&s_lock);
     strncpy(s_raw[s_raw_head], l, RAW_LINE_MAX - 1);
     s_raw[s_raw_head][RAW_LINE_MAX - 1] = 0;
@@ -327,7 +331,7 @@ static bool ensure(const char *step, const char *get, const char *want, const ch
 
 static bool detect_baud(void)
 {
-    static const uint32_t cand[] = {CONFIG_PTP_GNSS_BAUD, 460800, 115200, 921600, 230400, 9600};
+    static const uint32_t cand[] = {CONFIG_PTP_GNSS_BAUD, 460800, 115200, 921600, 230400, 38400, 9600};
     char resp[200];
     for (size_t i = 0; i < sizeof(cand) / sizeof(cand[0]); i++)
     {

@@ -62,11 +62,14 @@ menu "PTP Grandmaster Configuration"
             bool "Allystar TAU1201"
         config PTP_GNSS_LG290P
             bool "Quectel LG290P"
+        config PTP_GNSS_ZEDF9P
+            bool "u-blox ZED-F9P (UBX, TIM-TP sawtooth correction)"
     endchoice
 
     config PTP_GNSS_BAUD
         int "GNSS UART baud rate"
         default 921600 if PTP_GNSS_LG290P
+        default 921600 if PTP_GNSS_ZEDF9P
         default 460800
         help
             Target rate. At boot the firmware finds the module's current rate
@@ -127,6 +130,65 @@ menu "PTP Grandmaster Configuration"
         help
             Satellites below this elevation are not used (module default 5).
             Low satellites are the main source of multipath errors.
+
+    choice PTP_UBX_POSITION
+        prompt "ZED-F9P antenna position (time mode)"
+        depends on PTP_GNSS_ZEDF9P
+        default PTP_UBX_POS_SURVEY
+
+        config PTP_UBX_POS_SURVEY
+            bool "Survey-in at every start"
+        config PTP_UBX_POS_FIXED
+            bool "Fixed position (ECEF coordinates)"
+        config PTP_UBX_POS_NONE
+            bool "None (navigation mode)"
+    endchoice
+
+    config PTP_UBX_SURVEY_MIN_S
+        int "ZED-F9P survey-in: minimum duration (s)"
+        depends on PTP_UBX_POS_SURVEY
+        range 1 86400
+        default 1800
+
+    config PTP_UBX_SURVEY_ACC_CM
+        int "ZED-F9P survey-in: position accuracy limit (cm)"
+        depends on PTP_UBX_POS_SURVEY
+        range 1 100000
+        default 200
+        help
+            The survey completes when both the minimum duration has passed
+            and the mean position accuracy is below this limit.
+
+    config PTP_UBX_FIXED_ECEF
+        string "ZED-F9P fixed position: ECEF X,Y,Z in metres"
+        depends on PTP_UBX_POS_FIXED
+        default ""
+
+    config PTP_UBX_ELEV_MASK
+        int "ZED-F9P elevation mask (degrees)"
+        depends on PTP_GNSS_ZEDF9P
+        range 0 60
+        default 10
+
+    choice PTP_UBX_QERR
+        prompt "ZED-F9P PPS sawtooth (qErr) correction"
+        depends on PTP_GNSS_ZEDF9P
+        default PTP_UBX_QERR_AUTO
+        help
+            UBX-TIM-TP reports the quantisation error of every pulse. The
+            interface description does not state the sign convention: AUTO
+            measures both (and uncorrected) and applies whichever variant
+            has the lowest second-to-second noise.
+
+        config PTP_UBX_QERR_AUTO
+            bool "Automatic"
+        config PTP_UBX_QERR_PLUS
+            bool "offset + qErr"
+        config PTP_UBX_QERR_MINUS
+            bool "offset - qErr"
+        config PTP_UBX_QERR_OFF
+            bool "Off"
+    endchoice
 
     config PTP_LG290P_PPS_FIX_ONLY
         bool "LG290P: PPS only with a valid fix"

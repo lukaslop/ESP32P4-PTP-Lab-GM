@@ -23,6 +23,17 @@
 #else
 #define GNSS_SURVEY_SECONDS 0
 #endif
+#elif CONFIG_PTP_GNSS_ZEDF9P
+#include "ubx_timing.h"
+#define GNSS_MODULE_NAME "ZED-F9P"
+#define gnss_timing_start(cb) initialize_ubx_timing_service(cb)
+#define gnss_timing_feed(buf, len) ubx_timing_feed_data(buf, len)
+#define GNSS_FEED_ALWAYS 1 /* TIM-TP (qErr) and NAV-SVIN keep coming */
+#if CONFIG_PTP_UBX_POS_SURVEY
+#define GNSS_SURVEY_SECONDS CONFIG_PTP_UBX_SURVEY_MIN_S
+#else
+#define GNSS_SURVEY_SECONDS 0
+#endif
 #else
 #include "allystar_timing.h"
 #define GNSS_MODULE_NAME "TAU1201"

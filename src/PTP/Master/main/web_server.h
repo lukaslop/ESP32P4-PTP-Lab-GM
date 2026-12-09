@@ -665,6 +665,22 @@ static esp_err_t status_handler(httpd_req_t *req)
             lg290p_state(), err ? "\"" : "", err ? err : "null", err ? "\"" : "",
             lg290p_version(), lg290p_baud(), sv.valid, sv.obs, sv.cfg_dur, sv.mean_acc_m,
             (long long)sv.age_ms);
+#elif CONFIG_PTP_GNSS_ZEDF9P
+        ubx_survey_t sv;
+        ubx_get_survey(&sv);
+        off = web_append(buf, BUF_SZ, off,
+            "\"gnss_module\":{\"name\":\"ZED-F9P\",\"state\":\"%s\",\"error_step\":%s%s%s,"
+            "\"version\":\"%s\",\"baud\":%" PRIu32 ",\"survey\":{\"valid\":%d,\"obs\":%" PRIu32
+            ",\"dur_s\":%" PRIu32 ",\"min_dur_s\":%" PRIu32 ",\"mean_acc_m\":%.3f,\"age_ms\":%lld},"
+            "\"qerr\":{\"applied\":\"%s\",\"last_ps\":%ld,\"matched\":%" PRIu32 ",\"missed\":%" PRIu32
+            ",\"noise_ns\":{\"none\":%.1f,\"plus\":%.1f,\"minus\":%.1f}}},",
+            ubx_state(), err ? "\"" : "", err ? err : "null", err ? "\"" : "",
+            ubx_version(), ubx_baud(), sv.valid, sv.obs, sv.dur_s, sv.min_dur_s, sv.mean_acc_m,
+            (long long)sv.age_ms,
+            g_qerr_sign > 0 ? "plus" : (g_qerr_sign < 0 ? "minus" : "none"), (long)g_qerr_last_ps,
+            g_qerr_matched, g_qerr_missed,
+            isnan(g_qerr_rms[0]) ? -1.0 : g_qerr_rms[0], isnan(g_qerr_rms[1]) ? -1.0 : g_qerr_rms[1],
+            isnan(g_qerr_rms[2]) ? -1.0 : g_qerr_rms[2]);
 #else
         off = web_append(buf, BUF_SZ, off,
             "\"gnss_module\":{\"name\":\"%s\",\"baud\":%" PRIu32 ",\"state\":\"%s\",\"error_step\":%s%s%s},",

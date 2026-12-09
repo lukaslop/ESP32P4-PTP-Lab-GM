@@ -2,6 +2,8 @@
 # initialization_sequence_done / g_timing_* symbols), see gnss_module.h.
 if(CONFIG_PTP_GNSS_LG290P)
     set(GNSS_SRC "lg290p_timing.c")
+elseif(CONFIG_PTP_GNSS_ZEDF9P)
+    set(GNSS_SRC "ubx_timing.c")
 else()
     set(GNSS_SRC "allystar_timing.c")
 endif()
