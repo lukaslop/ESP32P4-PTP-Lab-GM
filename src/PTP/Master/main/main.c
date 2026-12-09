@@ -6441,6 +6441,15 @@ static esp_err_t ethernet_init(void)
     eth_esp32_emac_config_t emac_cfg = ETH_ESP32_EMAC_DEFAULT_CONFIG();
     emac_cfg.smi_gpio.mdc_num = ETH_MDC_GPIO;
     emac_cfg.smi_gpio.mdio_num = ETH_MDIO_GPIO;
+#if CONFIG_PTP_RMII_CLK_FROM_P4
+    /* RMII reference clock from the P4 (see Kconfig PTP_RMII_CLK_FROM_P4):
+     * output on REF_50M_CLK pad, read back on GPIO50 (the P4 has no internal
+     * RMII clock loopback). */
+    emac_cfg.clock_config.rmii.clock_mode = EMAC_CLK_OUT;
+    emac_cfg.clock_config.rmii.clock_gpio = CONFIG_PTP_RMII_CLK_OUT_GPIO;
+    emac_cfg.clock_config_out_in.rmii.clock_mode = EMAC_CLK_EXT_IN;
+    emac_cfg.clock_config_out_in.rmii.clock_gpio = 50;
+#endif
 
     eth_mac_config_t mac_cfg = ETH_MAC_DEFAULT_CONFIG();
     mac_cfg.rx_task_stack_size = 4096; // increase from default 2048
