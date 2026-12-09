@@ -59,6 +59,13 @@ volatile bool g_timing_config_ok = false;
 static lg290p_timing_error_cb_t s_err_cb = NULL;
 static TaskHandle_t s_task = NULL;
 static SemaphoreHandle_t s_resp_sem = NULL;
+static SemaphoreHandle_t s_cmd_mtx = NULL; /* one command/response exchange at a time */
+
+/* Ring of the most recent valid sentences (diagnostics: /api/gnss/raw) */
+#define RAW_RING_N 48
+#define RAW_LINE_MAX 120
+static char s_raw[RAW_RING_N][RAW_LINE_MAX];
+static uint16_t s_raw_head = 0, s_raw_count = 0; /* s_lock */
 static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
 static char s_wait_prefix[24]; /* response we are waiting for, "" = none (s_lock) */
 static char s_resp[200];       /* matched response line (s_lock) */
@@ -149,6 +156,13 @@ static void handle_line(const char *l)
     if (!checksum_ok(l))
         return;
     s_valid_lines++;
+    portENTER_CRITICAL(&s_lock);
+    strncpy(s_raw[s_raw_head], l, RAW_LINE_MAX - 1);
+    s_raw[s_raw_head][RAW_LINE_MAX - 1] = 0;
+    s_raw_head = (s_raw_head + 1) % RAW_RING_N;
+    if (s_raw_count < RAW_RING_N)
+        s_raw_count++;
+    portEXIT_CRITICAL(&s_lock);
     if (strncmp(l, "$PQTM", 5) != 0)
         return;
     if (strncmp(l, "$PQTMSVINSTATUS,", 16) == 0)
@@ -226,6 +240,8 @@ static int transact(const char *body, char *resp, size_t rlen, uint32_t timeout_
     prefix[k++] = ',';
     prefix[k] = 0;
 
+    int result = -1;
+    xSemaphoreTake(s_cmd_mtx, portMAX_DELAY);
     for (int t = 0; t < tries; t++)
     {
         xSemaphoreTake(s_resp_sem, 0); /* drop a stale give */
@@ -243,15 +259,18 @@ static int transact(const char *body, char *resp, size_t rlen, uint32_t timeout_
             if (strncmp(after, "ERROR", 5) == 0)
             {
                 ESP_LOGW(TAG, "%s -> %s", body, resp);
-                return 0;
+                result = 0;
             }
-            return 1;
+            else
+                result = 1;
+            break;
         }
         portENTER_CRITICAL(&s_lock);
         s_wait_prefix[0] = 0;
         portEXIT_CRITICAL(&s_lock);
     }
-    return -1;
+    xSemaphoreGive(s_cmd_mtx);
+    return result;
 }
 
 /* Values of a Get response: "$CMD,OK,<values>*hh" -> "<values>" */
@@ -651,7 +670,9 @@ void initialize_lg290p_timing_service(lg290p_timing_error_cb_t error_callback)
     s_err_cb = error_callback;
     if (s_resp_sem == NULL)
         s_resp_sem = xSemaphoreCreateBinary();
-    if (s_resp_sem == NULL)
+    if (s_cmd_mtx == NULL)
+        s_cmd_mtx = xSemaphoreCreateMutex();
+    if (s_resp_sem == NULL || s_cmd_mtx == NULL)
     {
         fail("ALLOC");
         initialization_sequence_done = true;
@@ -671,4 +692,35 @@ void lg290p_get_survey(lg290p_survey_t *out)
     int64_t t = s_survey_ms;
     portEXIT_CRITICAL(&s_lock);
     out->age_ms = t ? esp_timer_get_time() / 1000 - t : -1;
+}
+
+int lg290p_command(const char *body, char *resp, size_t rlen)
+{
+    if (s_cmd_mtx == NULL || body == NULL || strncmp(body, "PQTM", 4) != 0 || strlen(body) > 150)
+        return -2;
+    for (const char *p = body; *p; p++)
+        if (*p < 0x20 || *p > 0x7E || *p == '$' || *p == '*')
+            return -2;
+    ESP_LOGI(TAG, "diagnostic command: %s", body);
+    return transact(body, resp, rlen, 1000, 1);
+}
+
+size_t lg290p_raw_lines(char *out, size_t n)
+{
+    size_t off = 0;
+    portENTER_CRITICAL(&s_lock);
+    for (uint16_t i = 0; i < s_raw_count; i++)
+    {
+        const char *l = s_raw[(s_raw_head + RAW_RING_N - s_raw_count + i) % RAW_RING_N];
+        size_t len = strlen(l);
+        if (off + len + 2 > n)
+            break;
+        memcpy(out + off, l, len);
+        off += len;
+        out[off++] = '\n';
+    }
+    portEXIT_CRITICAL(&s_lock);
+    if (off < n)
+        out[off] = 0;
+    return off;
 }

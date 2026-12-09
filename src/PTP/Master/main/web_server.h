@@ -959,6 +959,74 @@ static esp_err_t offsets_handler(httpd_req_t *req)
     return r;
 }
 
+#if CONFIG_PTP_GNSS_LG290P
+/* ---------------------------------------------------------------------------
+ *  GET /api/gnss/raw          most recent raw sentences from the LG290P
+ *  GET /api/gnss/cmd?c=PQTM...  send one PQTM command, return the reply
+ *                               (Basic Auth: OTA credential, can change config)
+ * --------------------------------------------------------------------------- */
+static esp_err_t gnss_raw_handler(httpd_req_t *req)
+{
+    const size_t n = 48 * 122 + 1;
+    char *buf = (char *)malloc(n);
+    if (!buf)
+    {
+        httpd_resp_send_500(req);
+        return ESP_FAIL;
+    }
+    size_t len = lg290p_raw_lines(buf, n);
+    httpd_resp_set_type(req, "text/plain");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-cache, no-store, must-revalidate");
+    esp_err_t r = httpd_resp_send(req, buf, len);
+    free(buf);
+    return r;
+}
+
+static void url_decode_inplace(char *s)
+{
+    char *o = s;
+    for (; *s; s++)
+    {
+        if (*s == '%' && s[1] && s[2])
+        {
+            char h[3] = {s[1], s[2], 0};
+            *o++ = (char)strtol(h, NULL, 16);
+            s += 2;
+        }
+        else
+            *o++ = (*s == '+') ? ' ' : *s;
+    }
+    *o = 0;
+}
+
+static esp_err_t gnss_cmd_handler(httpd_req_t *req)
+{
+    if (ota_check_basic_auth(req) != ESP_OK)
+        return ESP_FAIL;
+    char q[200], c[160];
+    if (httpd_req_get_url_query_str(req, q, sizeof(q)) != ESP_OK ||
+        httpd_query_key_value(q, "c", c, sizeof(c)) != ESP_OK)
+    {
+        httpd_resp_set_status(req, "400 Bad Request");
+        httpd_resp_sendstr(req, "usage: /api/gnss/cmd?c=PQTMCFGCNST,R\n");
+        return ESP_OK;
+    }
+    url_decode_inplace(c);
+    char resp[200];
+    int r = lg290p_command(c, resp, sizeof(resp));
+    httpd_resp_set_type(req, "text/plain");
+    if (r == -2)
+    {
+        httpd_resp_set_status(req, "400 Bad Request");
+        return httpd_resp_sendstr(req, "rejected: only PQTM commands, without $ and checksum\n");
+    }
+    if (r == -1)
+        return httpd_resp_sendstr(req, "no response\n");
+    strlcat(resp, "\n", sizeof(resp));
+    return httpd_resp_sendstr(req, resp);
+}
+#endif
+
 static esp_err_t bmca_handler(httpd_req_t *req)
 {
     bool i_am_master = g_i_am_master;
@@ -1164,7 +1232,7 @@ static httpd_handle_t web_server_start(void)
     config.server_port      = 80;
     config.ctrl_port        = 32768;        /* default; explicit for clarity */
     config.max_open_sockets = 8;            /* page polls 5 endpoints in parallel; needs CONFIG_LWIP_MAX_SOCKETS >= 11 (+1 NTP) */
-    config.max_uri_handlers = 14;           /* /, status, OTA x3, bmca x2, reboot, sats, clients, offsets, metrics (12 used) */
+    config.max_uri_handlers = 16; /* +2: /api/gnss/raw, /api/gnss/cmd (LG290P) */           /* /, status, OTA x3, bmca x2, reboot, sats, clients, offsets, metrics (12 used) */
     config.stack_size       = 8192;         /* OTA needs slightly more stack */
     config.lru_purge_enable = true;
     config.recv_wait_timeout = 30;          /* OTA: large uploads can pause */
@@ -1272,6 +1340,14 @@ static httpd_handle_t web_server_start(void)
         .user_ctx = NULL,
     };
     httpd_register_uri_handler(server, &uri_metrics);
+#if CONFIG_PTP_GNSS_LG290P
+    static const httpd_uri_t uri_gnss_raw = {
+        .uri = "/api/gnss/raw", .method = HTTP_GET, .handler = gnss_raw_handler, .user_ctx = NULL};
+    static const httpd_uri_t uri_gnss_cmd = {
+        .uri = "/api/gnss/cmd", .method = HTTP_GET, .handler = gnss_cmd_handler, .user_ctx = NULL};
+    httpd_register_uri_handler(server, &uri_gnss_raw);
+    httpd_register_uri_handler(server, &uri_gnss_cmd);
+#endif
 
     ESP_LOGI(WEB_TAG, "HTTP server ready -- open http://<device-ip>/ in a browser");
     ESP_LOGI(WEB_TAG, "  GET  /            -> status page");

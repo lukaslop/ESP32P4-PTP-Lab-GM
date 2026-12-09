@@ -68,6 +68,13 @@ const char *lg290p_version(void);      /* firmware version string, "" until know
 uint32_t lg290p_baud(void);            /* detected baud rate, 0 until known */
 void lg290p_get_survey(lg290p_survey_t *out);
 
+/* Diagnostics. lg290p_command sends one PQTM command (body without '$' and
+ * checksum, e.g. "PQTMCFGCNST,R") and waits up to 1 s for "$<CMD>,...".
+ * Returns 1 OK/data, 0 ERROR, -1 no response, -2 rejected (not PQTM...). */
+int lg290p_command(const char *body, char *resp, size_t rlen);
+/* Most recent valid sentences, oldest first, '\n'-separated. Returns length. */
+size_t lg290p_raw_lines(char *out, size_t n);
+
 #ifdef __cplusplus
 }
 #endif
