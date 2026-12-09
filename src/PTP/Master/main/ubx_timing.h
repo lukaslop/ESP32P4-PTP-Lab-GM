@@ -58,9 +58,18 @@ const char *ubx_version(void); /* e.g. "HPG 1.32", "" until known */
 uint32_t ubx_baud(void);
 void ubx_get_survey(ubx_survey_t *out);
 
+/* NAV-PVT (0x07), NAV-SAT (0x35), NAV-DOP (0x04) and NAV-TIMEGPS (0x20)
+ * frames are handed to this callback (gnss_task context): with the ZED-F9P
+ * the receiver data comes as UBX only, NMEA output is switched off. */
+typedef void (*ubx_nav_cb_t)(uint8_t id, const uint8_t *payload, uint16_t len);
+void ubx_set_nav_callback(ubx_nav_cb_t cb);
+
 /* qErr (ps) of the pulse at GPS time-of-week tow_ms, if a valid UBX-TIM-TP
  * for exactly that pulse was received in the last few seconds. */
 bool ubx_qerr_lookup(uint32_t tow_ms, int32_t *qerr_ps);
+/* Diagnostics: TIM-TP frames received, last towMS and flags. */
+void ubx_tp_diag(uint32_t *rx, uint32_t *last_tow, uint8_t *last_flags);
+int32_t ubx_tp_last_qerr_raw(void);
 
 #ifdef __cplusplus
 }

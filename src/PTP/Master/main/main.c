@@ -1097,6 +1097,7 @@ static volatile int g_qerr_sign = 0; /* applied: +1, -1, 0 = none */
 static volatile int32_t g_qerr_last_ps = 0;
 static volatile uint32_t g_qerr_matched = 0, g_qerr_missed = 0;
 static volatile float g_qerr_rms[3] = {NAN, NAN, NAN}; /* ns: none, plus, minus */
+static volatile uint32_t g_qerr_want_tow = 0; /* last TOW looked up (diagnostics) */
 
 static int64_t qerr_apply(uint64_t pps, int64_t raw)
 {
@@ -1106,7 +1107,8 @@ static int64_t qerr_apply(uint64_t pps, int64_t raw)
     int64_t tai_s = ((int64_t)pps + 500000000LL) / 1000000000LL;
     int64_t gps_s = tai_s - 315964819LL;
     int32_t q;
-    if (gps_s < 0 || !ubx_qerr_lookup((uint32_t)((gps_s % 604800) * 1000), &q))
+    g_qerr_want_tow = gps_s >= 0 ? (uint32_t)((gps_s % 604800) * 1000) : 0;
+    if (gps_s < 0 || !ubx_qerr_lookup(g_qerr_want_tow, &q))
     {
         g_qerr_missed++;
         have_prev = false;
@@ -2606,6 +2608,127 @@ static void sat_table_mark_used(int sys, int prn, int64_t now_ms)
             g_sats[i].used_ms = now_ms;
     portEXIT_CRITICAL(&g_sats_lock);
 }
+
+#if CONFIG_PTP_GNSS_ZEDF9P
+/* ZED-F9P: the receiver data arrives as UBX, not NMEA (ubx_timing.c). This
+ * sets exactly what parse_rmc/parse_zda (time + validity), parse_gga
+ * (satellites used), parse_gsa (fix mode, DOP, used flags) and parse_gsv
+ * (satellite table, signal statistics) set for the other receivers.
+ * NAV-PVT describes the navigation epoch at the top of the second and is
+ * output shortly after that edge, i.e. like RMC (GNSS_SENTENCE_OFFSET 1). */
+static uint16_t ubx_u16(const uint8_t *p) { return (uint16_t)(p[0] | (p[1] << 8)); }
+
+static void ubx_nav_handler(uint8_t id, const uint8_t *p, uint16_t len)
+{
+    int64_t now_ms = esp_timer_get_time() / 1000;
+    if (id == 0x07 && len >= 92) /* NAV-PVT */
+    {
+        uint8_t valid = p[11], fix = p[20], flags = p[21], nsv = p[23];
+        /* validDate + validTime + fullyResolved, gnssFixOK, 2D/3D/GNSS+DR */
+        bool ok = (valid & 0x07) == 0x07 && (flags & 0x01) && fix >= 2 && fix <= 4;
+        if (ok)
+        {
+            struct tm t = {0};
+            t.tm_year = ubx_u16(p + 4) - 1900;
+            t.tm_mon = p[6] - 1;
+            t.tm_mday = p[7];
+            t.tm_hour = p[8];
+            t.tm_min = p[9];
+            t.tm_sec = p[10];
+            time_t utc = my_timegm(&t);
+            int32_t nano = (int32_t)((uint32_t)p[16] | ((uint32_t)p[17] << 8) |
+                                     ((uint32_t)p[18] << 16) | ((uint32_t)p[19] << 24));
+            if (nano > 500000000)
+                utc++;
+            else if (nano < -500000000)
+                utc--;
+            taskENTER_CRITICAL(&g_gnss_spinlock);
+            g_gnss_seconds = utc;
+            g_gnss_valid = true;
+            g_last_rmc_ms = now_ms;
+            taskEXIT_CRITICAL(&g_gnss_spinlock);
+            g_last_gnss_update = time(NULL);
+        }
+        else
+        {
+            taskENTER_CRITICAL(&g_gnss_spinlock);
+            g_gnss_valid = false;
+            taskEXIT_CRITICAL(&g_gnss_spinlock);
+        }
+        g_gnss_fix_mode = fix >= 3 && fix <= 4 ? 3 : (fix == 2 ? 2 : 1);
+        portENTER_CRITICAL(&g_gnss_sig_lock);
+        g_gnss_sv_used = ok ? nsv : 0;
+        g_gga_last_update_ms = now_ms;
+        portEXIT_CRITICAL(&g_gnss_sig_lock);
+    }
+    else if (id == 0x04 && len >= 18) /* NAV-DOP, 0.01 units */
+    {
+        g_gnss_pdop_x100 = ubx_u16(p + 6);
+        g_gnss_vdop_x100 = ubx_u16(p + 10);
+        g_gnss_hdop_x100 = ubx_u16(p + 12);
+    }
+    else if (id == 0x20 && len >= 16) /* NAV-TIMEGPS: leap seconds */
+    {
+        if (p[11] & 0x04) /* leapSValid */
+        {
+            int tai_utc = (int8_t)p[10] + 19; /* TAI - GPS = 19 s */
+            if (tai_utc != g_utc_offset && tai_utc >= 37 && tai_utc <= 60)
+            {
+                ESP_LOGW("GNSS", "UTC offset from receiver: TAI-UTC %d s (was %d)", tai_utc, g_utc_offset);
+                g_utc_offset = tai_utc;
+            }
+        }
+    }
+    else if (id == 0x35 && len >= 8) /* NAV-SAT */
+    {
+        int n = p[5], in_view = 0, cnt = 0;
+        uint32_t sum = 0;
+        uint8_t mn = 255, mx = 0;
+        for (int i = 0; i < n && 8 + 12 * (i + 1) <= len; i++)
+        {
+            const uint8_t *s = p + 8 + 12 * i;
+            uint8_t gnss = s[0], sv = s[1], cno = s[2];
+            int elev = (int8_t)s[3], azim = (int16_t)ubx_u16(s + 4);
+            uint32_t fl = (uint32_t)s[8] | ((uint32_t)s[9] << 8) | ((uint32_t)s[10] << 16) | ((uint32_t)s[11] << 24);
+            const char *talker;
+            int sys, prn = sv;
+            switch (gnss)
+            {
+            case 0: talker = "GP"; sys = 0; break;
+            case 6: talker = "GL"; sys = 1; prn = sv + 64; break; /* NMEA numbering 65-96 */
+            case 2: talker = "GA"; sys = 2; break;
+            case 3: talker = "GB"; sys = 3; break;
+            case 5: talker = "GQ"; sys = 5; break;
+            default: continue; /* SBAS, NavIC */
+            }
+            if (sv == 0 || sv == 255)
+                continue;
+            int el = (elev >= -90 && elev <= 90) ? elev : -1;
+            int az = (azim >= 0 && azim <= 360 && el >= 0) ? azim : -1;
+            sat_table_update(talker, sys, 0, prn, el, az, cno, now_ms);
+            if (fl & 0x08) /* svUsed */
+                sat_table_mark_used(sys, prn, now_ms);
+            in_view++;
+            if (cno >= 10 && cno <= 60)
+            {
+                sum += cno;
+                cnt++;
+                if (cno < mn)
+                    mn = cno;
+                if (cno > mx)
+                    mx = cno;
+            }
+        }
+        portENTER_CRITICAL(&g_gnss_sig_lock);
+        g_gnss_sv_in_view = (uint8_t)(in_view > 255 ? 255 : in_view);
+        g_gnss_snr_avg = cnt ? (uint8_t)(sum / cnt) : 0;
+        g_gnss_snr_min = cnt ? mn : 0;
+        g_gnss_snr_max = cnt ? mx : 0;
+        g_gnss_sig_last_update_ms = now_ms;
+        portEXIT_CRITICAL(&g_gnss_sig_lock);
+    }
+}
+#endif
 
 static bool parse_gsv(const char *line)
 {
@@ -4322,6 +4445,13 @@ static void gnss_task(void *arg)
             }
             else if (c != '\r')
             {
+                /* '$' always starts a sentence: drop whatever came before it.
+                 * Binary frames on the same UART (u-blox UBX-TIM-TP right
+                 * after the pulse, Allystar/RTCM frames) have no newline and
+                 * would otherwise prefix the next NMEA sentence and make it
+                 * fail the checksum gate. */
+                if (c == '$')
+                    idx = 0;
                 if (idx < sizeof(line) - 1)
                 {
                     line[idx++] = (char)c;
@@ -6944,6 +7074,9 @@ void app_main(void)
      * shares the GNSS UART RX stream via allystar_timing_feed_data() which is
      * called from gnss_task. Fails are reported via the callback and the
      * OLED auto-jumps to screen 5. */
+#if CONFIG_PTP_GNSS_ZEDF9P
+    ubx_set_nav_callback(ubx_nav_handler); /* receiver data as UBX, see ubx_nav_handler */
+#endif
     gnss_timing_start(timing_config_error_cb);
 
     /* (DHCP-fallback semaphores + task were created earlier, before

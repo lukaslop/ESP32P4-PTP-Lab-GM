@@ -71,6 +71,10 @@ static const char *TAG = "UBX";
 #define K_MSG_NMEA_VLW 0x209100e8u
 #define K_MSG_UBX_TIM_TP 0x2091017eu
 #define K_MSG_UBX_NAV_SVIN 0x20910089u
+#define K_MSG_UBX_NAV_PVT 0x20910007u
+#define K_MSG_UBX_NAV_SAT 0x20910016u
+#define K_MSG_UBX_NAV_DOP 0x20910039u
+#define K_MSG_UBX_NAV_TIMEGPS 0x20910048u
 
 #if CONFIG_PTP_UBX_POS_FIXED
 #define WANT_TMODE 2
@@ -103,6 +107,7 @@ static uint8_t s_resp[320];
 static uint16_t s_resp_len;
 
 static ubx_survey_t s_survey = {.valid = -1, .age_ms = -1};
+static volatile ubx_nav_cb_t s_nav_cb = NULL;
 static int64_t s_survey_ms = 0;
 
 typedef struct
@@ -114,6 +119,9 @@ typedef struct
 } tp_entry_t;
 static tp_entry_t s_tp[4];
 static int s_tp_idx = 0;
+static volatile uint32_t s_tp_rx = 0, s_tp_last_tow = 0;
+static volatile uint8_t s_tp_last_flags = 0;
+static volatile int32_t s_tp_last_qerr = 0; /* raw, even if flagged invalid */
 
 /* ======================================================================== */
 
@@ -159,10 +167,21 @@ static void on_frame(uint8_t cls, uint8_t id, const uint8_t *p, uint16_t len)
             .valid = !(p[14] & 0x10) && !(p[14] & 0x01), /* qErr valid, time base GNSS */
             .rx_ms = now,
         };
+        s_tp_rx++;
+        s_tp_last_tow = e.tow_ms;
+        s_tp_last_flags = p[14];
+        s_tp_last_qerr = e.qerr_ps;
         portENTER_CRITICAL(&s_lock);
         s_tp[s_tp_idx] = e;
         s_tp_idx = (s_tp_idx + 1) % 4;
         portEXIT_CRITICAL(&s_lock);
+        return;
+    }
+    if (cls == 0x01 && (id == 0x07 || id == 0x35 || id == 0x04 || id == 0x20))
+    {
+        ubx_nav_cb_t cb = s_nav_cb;
+        if (cb)
+            cb(id, p, len);
         return;
     }
     if (cls == 0x01 && id == 0x3B && len >= 40) /* NAV-SVIN */
@@ -219,7 +238,7 @@ static struct
     uint8_t st, cls, id;
     uint16_t len, idx;
     uint8_t ca;
-    uint8_t buf[512];
+    uint8_t buf[1024]; /* NAV-SAT: 8 + 12 bytes per satellite */
 } P;
 
 void ubx_timing_feed_data(const uint8_t *buffer, size_t length)
@@ -544,11 +563,10 @@ static bool configure(int *changed)
     cfg_item_t items[64];
     int n = 0;
 #define ADD(k, v, r) items[n++] = (cfg_item_t){(k), (v), (r)}
-    /* UART1 protocols: UBX + NMEA in/out, no RTCM out */
+    /* UART1: UBX only out (no mixed NMEA/UBX stream), no RTCM */
     ADD(K_UART1INPROT_UBX, 1, true);
-    ADD(K_UART1INPROT_NMEA, 1, false);
     ADD(K_UART1OUTPROT_UBX, 1, true);
-    ADD(K_UART1OUTPROT_NMEA, 1, true);
+    ADD(K_UART1OUTPROT_NMEA, 0, false);
     ADD(K_UART1OUTPROT_RTCM3X, 0, false);
     /* navigation: stationary platform, elevation mask */
     ADD(K_NAVSPG_DYNMODEL, 2, false);
@@ -566,12 +584,16 @@ static bool configure(int *changed)
     ADD(K_TP_ALIGN_TO_TOW_TP1, 1, true);
     ADD(K_TP_POL_TP1, 1, true);
     ADD(K_TP_TIMEGRID_TP1, 1, true);
-    /* output messages on UART1 */
-    ADD(K_MSG_NMEA_RMC, 1, true);
-    ADD(K_MSG_NMEA_GGA, 1, true);
-    ADD(K_MSG_NMEA_GSV, 1, true);
-    ADD(K_MSG_NMEA_GSA, 1, true);
-    ADD(K_MSG_NMEA_ZDA, 1, false);
+    /* output messages on UART1: UBX navigation data instead of NMEA */
+    ADD(K_MSG_UBX_NAV_PVT, 1, true);
+    ADD(K_MSG_UBX_NAV_SAT, 1, true);
+    ADD(K_MSG_UBX_NAV_DOP, 1, false);
+    ADD(K_MSG_UBX_NAV_TIMEGPS, 1, false);
+    ADD(K_MSG_NMEA_RMC, 0, false);
+    ADD(K_MSG_NMEA_GGA, 0, false);
+    ADD(K_MSG_NMEA_GSV, 0, false);
+    ADD(K_MSG_NMEA_GSA, 0, false);
+    ADD(K_MSG_NMEA_ZDA, 0, false);
     ADD(K_MSG_NMEA_GLL, 0, false);
     ADD(K_MSG_NMEA_VTG, 0, false);
     ADD(K_MSG_NMEA_GST, 0, false);
@@ -694,6 +716,7 @@ void initialize_ubx_timing_service(ubx_timing_error_cb_t error_callback)
     xTaskCreate(ubx_task, "ubx_cfg", 4096, NULL, 3, &s_task);
 }
 
+void ubx_set_nav_callback(ubx_nav_cb_t cb) { s_nav_cb = cb; }
 const char *ubx_state(void) { return s_state; }
 const char *ubx_version(void) { return s_version; }
 uint32_t ubx_baud(void) { return s_baud; }
@@ -706,6 +729,14 @@ void ubx_get_survey(ubx_survey_t *out)
     portEXIT_CRITICAL(&s_lock);
     out->age_ms = t ? esp_timer_get_time() / 1000 - t : -1;
 }
+
+void ubx_tp_diag(uint32_t *rx, uint32_t *last_tow, uint8_t *last_flags)
+{
+    *rx = s_tp_rx;
+    *last_tow = s_tp_last_tow;
+    *last_flags = s_tp_last_flags;
+}
+int32_t ubx_tp_last_qerr_raw(void) { return s_tp_last_qerr; }
 
 bool ubx_qerr_lookup(uint32_t tow_ms, int32_t *qerr_ps)
 {
