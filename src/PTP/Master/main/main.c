@@ -74,6 +74,7 @@
 #include <driver/spi_master.h>
 #include <stdatomic.h>
 #include "esp_timer.h"
+#include "esp_clock_output.h"
 #include "esp_private/esp_clk_tree_common.h" /* esp_clk_tree_enable_src (PHC on PLL_F80M) */
 #include "esp_heap_caps.h"
 #include "esp_flash.h"
@@ -215,8 +216,17 @@ _Static_assert(PTP_ANNOUNCE_DIV >= 1,
 /* ─── GNSS UART + PPS pins ─── */
 #define GNSS_UART_NUM UART_NUM_1
 #define GNSS_UART_BAUD CONFIG_PTP_GNSS_BAUD /* LG290P: initial value, auto-detected */
-#define GNSS_TX_PIN 33
-#define GNSS_RX_PIN 32
+#define GNSS_TX_PIN CONFIG_PTP_GNSS_TX_GPIO
+#define GNSS_RX_PIN CONFIG_PTP_GNSS_RX_GPIO
+#if CONFIG_PTP_RMII_CLK_GPIO50_OUT
+#if GNSS_RX_PIN == CONFIG_PTP_RMII_CLK_LOOP_IN_GPIO || GNSS_TX_PIN == CONFIG_PTP_RMII_CLK_LOOP_IN_GPIO || \
+    GNSS_RX_PIN == CONFIG_PTP_RMII_CLK_LOOP_OUT_GPIO || GNSS_TX_PIN == CONFIG_PTP_RMII_CLK_LOOP_OUT_GPIO
+#error "GNSS UART pins collide with the RMII clock loopback pins (PTP_GNSS_RX_GPIO / PTP_GNSS_TX_GPIO)"
+#endif
+#if CONFIG_PTP_RMII_CLK_LOOP_IN_GPIO != 32 && CONFIG_PTP_RMII_CLK_LOOP_IN_GPIO != 44
+#error "PTP_RMII_CLK_LOOP_IN_GPIO must be 32 or 44 (EMAC RMII clock input IO_MUX pads, 50 is the output)"
+#endif
+#endif
 #define PPS_GPIO 20
 
 /* ─── Holdover ─── */
@@ -6449,6 +6459,33 @@ static esp_err_t ethernet_init(void)
     emac_cfg.clock_config.rmii.clock_gpio = CONFIG_PTP_RMII_CLK_OUT_GPIO;
     emac_cfg.clock_config_out_in.rmii.clock_mode = EMAC_CLK_EXT_IN;
     emac_cfg.clock_config_out_in.rmii.clock_gpio = 50;
+#elif CONFIG_PTP_RMII_CLK_GPIO50_OUT
+    /* RMII reference clock on GPIO50 via a GPIO-matrix clock output channel
+     * (see Kconfig PTP_RMII_CLK_GPIO50_OUT). Has to run before the EMAC is
+     * created: its DMA soft reset needs the RMII clock. */
+    {
+        uint32_t mpll_hz = 0;
+        ESP_ERROR_CHECK(esp_clk_tree_enable_src(SOC_MOD_CLK_MPLL, true));
+        esp_err_t r = esp_clk_tree_src_set_freq_hz(SOC_MOD_CLK_MPLL, 400000000, &mpll_hz);
+        if (r != ESP_OK && r != ESP_ERR_INVALID_STATE)
+            ESP_ERROR_CHECK(r);
+        uint32_t div = mpll_hz / 50000000;
+        if (div < 1 || div > 256 || div * 50000000 != mpll_hz) {
+            ESP_LOGE(TAG, "RMII clkout: MPLL at %lu Hz, no integer divider to 50 MHz", (unsigned long)mpll_hz);
+        } else {
+            esp_clock_output_mapping_handle_t h50, hloop;
+            ESP_ERROR_CHECK(esp_clock_output_start(CLKOUT_SIG_MPLL, GPIO_NUM_50, &h50));
+            ESP_ERROR_CHECK(esp_clock_output_start(CLKOUT_SIG_MPLL, CONFIG_PTP_RMII_CLK_LOOP_OUT_GPIO, &hloop));
+            ESP_ERROR_CHECK(esp_clock_output_set_divider(h50, div)); /* same channel for both pins */
+            gpio_set_drive_capability(GPIO_NUM_50, GPIO_DRIVE_CAP_3);
+            gpio_set_drive_capability(CONFIG_PTP_RMII_CLK_LOOP_OUT_GPIO, GPIO_DRIVE_CAP_3);
+            ESP_LOGI(TAG, "RMII clock: MPLL %lu Hz / %lu on GPIO50 + GPIO%d, EMAC input GPIO%d",
+                     (unsigned long)mpll_hz, (unsigned long)div,
+                     CONFIG_PTP_RMII_CLK_LOOP_OUT_GPIO, CONFIG_PTP_RMII_CLK_LOOP_IN_GPIO);
+        }
+    }
+    emac_cfg.clock_config.rmii.clock_mode = EMAC_CLK_EXT_IN;
+    emac_cfg.clock_config.rmii.clock_gpio = CONFIG_PTP_RMII_CLK_LOOP_IN_GPIO;
 #endif
 
     eth_mac_config_t mac_cfg = ETH_MAC_DEFAULT_CONFIG();
