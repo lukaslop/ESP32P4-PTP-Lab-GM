@@ -303,6 +303,43 @@ menu "PTP Grandmaster Configuration"
             Advance to the next OLED screen every N seconds. A button press
             still switches screens immediately and restarts the interval.
             0 disables cycling (screens only change on button press).
+
+    choice PTP_IP_MODE
+        prompt "IPv4 address configuration"
+        default PTP_IP_DHCP
+        help
+            DHCP: request an address on every link-up; if no DHCP server
+            answers within the timeout, the static address below is used as
+            a fallback (DHCP is retried on the next link-up).
+            Static: always use the static address below, no DHCP.
+
+        config PTP_IP_DHCP
+            bool "DHCP, static address as fallback"
+        config PTP_IP_STATIC
+            bool "Static address"
+    endchoice
+
+    config PTP_DHCP_FALLBACK_TIMEOUT_MS
+        int "DHCP timeout before the static fallback (ms, 0 = never fall back)"
+        depends on PTP_IP_DHCP
+        range 0 600000
+        default 30000
+
+    config PTP_STATIC_IP
+        string "Static / fallback IPv4 address"
+        default "192.168.5.2"
+
+    config PTP_STATIC_NETMASK
+        string "Static / fallback netmask"
+        default "255.255.255.0"
+
+    config PTP_STATIC_GW
+        string "Static / fallback gateway (empty = none)"
+        default "192.168.5.1"
+
+    config PTP_STATIC_DNS
+        string "Static / fallback DNS server (empty = none)"
+        default ""
 endmenu
 
 menu "Example Configuration"

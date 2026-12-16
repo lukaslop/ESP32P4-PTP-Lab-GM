@@ -147,13 +147,14 @@
 #define ETH_MDIO_GPIO 52
 #define ETH_TYPE_PTP 0x88F7
 
-/* ─── Network / DHCP fallback ───
- * Fallback static IP — used if DHCP doesn't reply in time. Pick a private
- * subnet you don't use elsewhere. */
-#define DHCP_FALLBACK_TIMEOUT_MS 30000 /* wait up to 30 s for DHCP */
-#define STATIC_IP_ADDR ESP_IP4TOADDR(192, 168, 5, 2)
-#define STATIC_IP_NETMASK ESP_IP4TOADDR(255, 255, 255, 0)
-#define STATIC_IP_GATEWAY ESP_IP4TOADDR(192, 168, 5, 1)
+/* ─── Network / IPv4 ───
+ * Kconfig PTP_IP_MODE: DHCP with the static address as fallback (if DHCP
+ * doesn't reply in time), or static only. Addresses: PTP_STATIC_*. */
+#if CONFIG_PTP_IP_DHCP
+#define DHCP_FALLBACK_TIMEOUT_MS CONFIG_PTP_DHCP_FALLBACK_TIMEOUT_MS
+#else
+#define DHCP_FALLBACK_TIMEOUT_MS 0
+#endif
 
 /* ─── PTP protocol (IEEE 1588-2008) ───
  * Sync cadence is 1 Hz, Announce 0.5 Hz. ptp_tx_task ticks at
@@ -6118,9 +6119,39 @@ static void ip_event_handler(void *arg, esp_event_base_t base,
     }
 }
 
+/* Parse a dotted-quad Kconfig string; empty -> 0. false on a malformed one. */
+static bool parse_ip4(const char *str, uint32_t *out)
+{
+    *out = 0;
+    if (!str || !str[0])
+        return true;
+    esp_ip4_addr_t a;
+    if (esp_netif_str_to_ip4(str, &a) != ESP_OK)
+        return false;
+    *out = a.addr;
+    return true;
+}
+
 static void apply_static_ip(esp_netif_t *netif)
 {
+#if CONFIG_PTP_IP_STATIC
+    ESP_LOGI("IP", "Applying static IP configuration");
+#else
     ESP_LOGW("IP", "DHCP timeout — applying static IP fallback");
+#endif
+    esp_netif_ip_info_t ip = {0};
+    uint32_t dns = 0;
+    if (!parse_ip4(CONFIG_PTP_STATIC_IP, &ip.ip.addr) || ip.ip.addr == 0 ||
+        !parse_ip4(CONFIG_PTP_STATIC_NETMASK, &ip.netmask.addr) || ip.netmask.addr == 0 ||
+        !parse_ip4(CONFIG_PTP_STATIC_GW, &ip.gw.addr) ||
+        !parse_ip4(CONFIG_PTP_STATIC_DNS, &dns))
+    {
+        ESP_LOGE("IP", "invalid static IP config (ip '%s' mask '%s' gw '%s' dns '%s')",
+                 CONFIG_PTP_STATIC_IP, CONFIG_PTP_STATIC_NETMASK,
+                 CONFIG_PTP_STATIC_GW, CONFIG_PTP_STATIC_DNS);
+        return;
+    }
+
     g_static_applied = true; /* mark before triggering event */
 
     esp_err_t err = esp_netif_dhcpc_stop(netif);
@@ -6129,21 +6160,25 @@ static void apply_static_ip(esp_netif_t *netif)
         ESP_LOGW("IP", "dhcpc_stop returned %s", esp_err_to_name(err));
     }
 
-    esp_netif_ip_info_t ip = {
-        .ip.addr = STATIC_IP_ADDR,
-        .netmask.addr = STATIC_IP_NETMASK,
-        .gw.addr = STATIC_IP_GATEWAY,
-    };
-
     err = esp_netif_set_ip_info(netif, &ip);
     if (err != ESP_OK)
     {
         ESP_LOGE("IP", "set_ip_info failed: %s", esp_err_to_name(err));
         return;
     }
+    if (dns)
+    {
+        esp_netif_dns_info_t d = {0};
+        d.ip.type = ESP_IPADDR_TYPE_V4;
+        d.ip.u_addr.ip4.addr = dns;
+        err = esp_netif_set_dns_info(netif, ESP_NETIF_DNS_MAIN, &d);
+        if (err != ESP_OK)
+            ESP_LOGW("IP", "set_dns_info failed: %s", esp_err_to_name(err));
+    }
 
-    ESP_LOGI("IP", "Static IP applied: " IPSTR " / " IPSTR " GW " IPSTR,
-             IP2STR(&ip.ip), IP2STR(&ip.netmask), IP2STR(&ip.gw));
+    ESP_LOGI("IP", "Static IP applied: " IPSTR " / " IPSTR " GW " IPSTR " DNS %s",
+             IP2STR(&ip.ip), IP2STR(&ip.netmask), IP2STR(&ip.gw),
+             dns ? CONFIG_PTP_STATIC_DNS : "-");
 }
 
 /* ─────────────────────────────────────────────────────────────────────────
@@ -6185,6 +6220,13 @@ static void dhcp_fallback_task(void *arg)
             vTaskDelay(pdMS_TO_TICKS(500));
         }
 
+#if CONFIG_PTP_IP_STATIC
+        /* Static mode: no DHCP at all, (re)apply the address on every link-up. */
+        apply_static_ip(g_eth_netif);
+        xSemaphoreTake(g_link_down_sem, portMAX_DELAY);
+        ESP_LOGI("IP", "Link down");
+        continue;
+#endif
         /* 2. (Re)start DHCP. If it was never stopped this returns ALREADY_STARTED,
          *    which is fine. If a previous cycle fell back to static, this is what
          *    actually re-enables DHCP — the whole point of the fix. */
@@ -6199,8 +6241,9 @@ static void dhcp_fallback_task(void *arg)
         }
 
         /* 3. Wait for DHCP, 4. fall back to static if it doesn't reply */
-        if (xSemaphoreTake(g_got_ip_sem,
-                           pdMS_TO_TICKS(DHCP_FALLBACK_TIMEOUT_MS)) == pdTRUE)
+        if (xSemaphoreTake(g_got_ip_sem, DHCP_FALLBACK_TIMEOUT_MS > 0
+                                             ? pdMS_TO_TICKS(DHCP_FALLBACK_TIMEOUT_MS)
+                                             : portMAX_DELAY) == pdTRUE)
         {
             ESP_LOGI("IP", "Using DHCP-assigned IP");
         }
@@ -6510,6 +6553,11 @@ static esp_err_t ethernet_init(void)
     esp_netif_config_t netif_cfg = ESP_NETIF_DEFAULT_ETH();
     g_eth_netif = esp_netif_new(&netif_cfg);
     esp_netif_attach(g_eth_netif, esp_eth_new_netif_glue(g_eth_hndl));
+#if CONFIG_PTP_IP_STATIC
+    /* Stop the DHCP client before the first link-up, so the netif glue never
+     * starts it (it only auto-starts a client that is still in INIT state). */
+    apply_static_ip(g_eth_netif);
+#endif
     /* DHCP client is started automatically by ESP_NETIF_DEFAULT_ETH. */
 
     /* Derive the hostname string and OLED lines from the eFuse MAC now
