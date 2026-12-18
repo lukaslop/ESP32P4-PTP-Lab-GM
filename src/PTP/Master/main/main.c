@@ -691,6 +691,7 @@ static const uint8_t PTP_MCAST_MAC[6] = {0x01, 0x1B, 0x19, 0x00, 0x00, 0x00};
 /* ─── Network / Ethernet ─── */
 static esp_netif_t *g_eth_netif = NULL;
 static SemaphoreHandle_t g_got_ip_sem = NULL;
+static volatile bool g_dhcp_bound = false; /* DHCP lease held on the current link (set by GOT_IP, cleared on link down / LOST_IP) */
 static SemaphoreHandle_t g_link_down_sem = NULL; /* given by on_link_down, awaited by dhcp_fallback_task */
 static volatile bool g_static_applied = false;
 static int g_l2tap_fd = -1;
@@ -6110,12 +6111,15 @@ static void ip_event_handler(void *arg, esp_event_base_t base,
                  IP2STR(&event->ip_info.ip),
                  IP2STR(&event->ip_info.gw),
                  IP2STR(&event->ip_info.netmask));
+        if (!g_static_applied)
+            g_dhcp_bound = true;
         if (g_got_ip_sem && !g_static_applied)
             xSemaphoreGive(g_got_ip_sem);
     }
     else if (id == IP_EVENT_ETH_LOST_IP)
     {
         ESP_LOGW("IP", "Lost IP");
+        g_dhcp_bound = false;
     }
 }
 
@@ -6186,79 +6190,61 @@ static void apply_static_ip(esp_netif_t *netif)
  * ───────────────────────────────────────────────────────────────────────── */
 static void dhcp_fallback_task(void *arg)
 {
-    /* Runs for the lifetime of the device. On EVERY link-up edge it retries
-     * DHCP from scratch and only falls back to the static IP if DHCP does not
-     * answer within the timeout THIS cycle. This fixes the latch bug where a
-     * unit that fell back to static (because no DHCP server was present at
-     * first boot) kept the static IP forever, even after being replugged into
-     * a network that does have DHCP.
+    /* Runs for the lifetime of the device. On every link-up it makes sure the
+     * interface has an address: static mode applies the static address; DHCP
+     * mode (re)starts the client and falls back to the static address only if
+     * no lease arrives within DHCP_FALLBACK_TIMEOUT_MS of THIS link-up.
      *
-     * Per cycle:
-     *   0. Arm for the cycle: clear the static latch, drain stale GOT_IP.
-     *   1. Wait for the link to be up.
-     *   2. (Re)start the DHCP client. apply_static_ip() stops it on fallback,
-     *      so it must be restarted explicitly here, not just on first boot.
-     *   3. Wait up to DHCP_FALLBACK_TIMEOUT_MS for IP_EVENT_ETH_GOT_IP.
-     *   4. On timeout, apply the static fallback for this cycle.
-     *   5. Block until the link drops, then loop to handle the next plug-in.
-     */
+     * Decisions are made on the actual state (g_link_up, g_dhcp_bound), never
+     * on counted event gives: a link bounce (cable plug-in, the EEE
+     * autoneg restart) used to leave a stale link-down give behind, the task
+     * then started a second cycle, waited for a GOT_IP that never came (the
+     * lease was already there, ESP-IDF only posts GOT_IP on a change) and
+     * replaced the working DHCP address with the static fallback after 30 s. */
     for (;;)
     {
-        /* Prepare for the next link cycle BEFORE the link can come up, so the
-         * GOT_IP handler is fully armed before any IP for this cycle arrives:
-         *   - clear the static-applied latch so ip_event_handler will signal
-         *     GOT_IP again (it suppresses the give while g_static_applied);
-         *   - drain any stale GOT_IP give from a *previous* cycle. Draining here
-         *     (not after link-up) can't discard a current-cycle give, because a
-         *     current-cycle GOT_IP can only arrive after the link is up. */
-        g_static_applied = false;
-        xSemaphoreTake(g_got_ip_sem, 0);
-
         /* 1. Wait for link up */
         while (!atomic_load(&g_link_up))
-        {
-            vTaskDelay(pdMS_TO_TICKS(500));
-        }
+            vTaskDelay(pdMS_TO_TICKS(200));
+        /* Link-down gives from before this link-up are stale. */
+        xSemaphoreTake(g_link_down_sem, 0);
 
 #if CONFIG_PTP_IP_STATIC
         /* Static mode: no DHCP at all, (re)apply the address on every link-up. */
         apply_static_ip(g_eth_netif);
-        xSemaphoreTake(g_link_down_sem, portMAX_DELAY);
-        ESP_LOGI("IP", "Link down");
-        continue;
-#endif
-        /* 2. (Re)start DHCP. If it was never stopped this returns ALREADY_STARTED,
-         *    which is fine. If a previous cycle fell back to static, this is what
-         *    actually re-enables DHCP — the whole point of the fix. */
+#else
+        /* 2. Leaving a static fallback of the previous link: back to DHCP. */
+        if (g_static_applied)
+        {
+            g_static_applied = false;
+            g_dhcp_bound = false;
+        }
         esp_err_t derr = esp_netif_dhcpc_start(g_eth_netif);
         if (derr != ESP_OK && derr != ESP_ERR_ESP_NETIF_DHCP_ALREADY_STARTED)
-        {
             ESP_LOGW("IP", "dhcpc_start returned %s", esp_err_to_name(derr));
-        }
-        else
-        {
+        else if (!g_dhcp_bound)
             ESP_LOGI("IP", "Link up — requesting IP via DHCP");
-        }
 
-        /* 3. Wait for DHCP, 4. fall back to static if it doesn't reply */
-        if (xSemaphoreTake(g_got_ip_sem, DHCP_FALLBACK_TIMEOUT_MS > 0
-                                             ? pdMS_TO_TICKS(DHCP_FALLBACK_TIMEOUT_MS)
-                                             : portMAX_DELAY) == pdTRUE)
-        {
+        /* 3. Wait for a lease while the link stays up. */
+        TickType_t t0 = xTaskGetTickCount();
+        while (atomic_load(&g_link_up) && !g_dhcp_bound &&
+               (DHCP_FALLBACK_TIMEOUT_MS == 0 ||
+                (xTaskGetTickCount() - t0) < pdMS_TO_TICKS(DHCP_FALLBACK_TIMEOUT_MS)))
+            vTaskDelay(pdMS_TO_TICKS(200));
+
+        if (!atomic_load(&g_link_up))
+            continue; /* link dropped while waiting: start over on the next link-up */
+        if (g_dhcp_bound)
             ESP_LOGI("IP", "Using DHCP-assigned IP");
-        }
         else
-        {
-            apply_static_ip(g_eth_netif);
-        }
+            apply_static_ip(g_eth_netif); /* 4. no lease in time */
+#endif
 
-        /* 5. Block until the link drops — zero CPU between link events (no
-         *    polling). on_link_down gives g_link_down_sem. If the link already
-         *    dropped during the DHCP wait above, a give is pending and this
-         *    returns immediately. A spurious/early wake is harmless: we loop and
-         *    step 1 re-checks g_link_up before doing anything. */
+        /* 5. Block until the link drops (zero CPU between link events). A give
+         *    from a bounce that already happened returns at once; step 1 then
+         *    re-checks the real link state. */
         xSemaphoreTake(g_link_down_sem, portMAX_DELAY);
-        ESP_LOGI("IP", "Link down — will retry DHCP on next link-up");
+        ESP_LOGI("IP", "Link down");
     }
 }
 
@@ -6367,6 +6353,7 @@ static void on_link_down(void)
 {
     ESP_LOGW("ETH", "Link is DOWN");
     atomic_store(&g_link_up, false);
+    g_dhcp_bound = false; /* the netif glue drops the lease on link down */
     /* Wake dhcp_fallback_task so it can re-arm DHCP on the next link-up.
      * Binary semaphore: if the task hasn't consumed a prior give yet, this is
      * a harmless no-op (give on an already-full binary sem just fails). */
