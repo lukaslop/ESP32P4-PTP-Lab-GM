@@ -833,7 +833,7 @@ int cmd_ssh(cli_session_t *s, int argc, char **argv)
     }
     if (*sub)
     {
-        cli_printf(s, "usage: ssh | ssh keys | ssh key add <type> <base64> [comment] | ssh key del <n>\n");
+        cli_printf(s, "unknown subcommand, see 'help ssh'\n");
         return 1;
     }
 

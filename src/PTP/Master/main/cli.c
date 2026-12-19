@@ -140,6 +140,43 @@ void cli_banner(cli_session_t *s)
 }
 
 /* ── Generic commands ───────────────────────────────────────────────────── */
+/* Print every form of one command, aligned: "  config set <key> <value>...   change ..." */
+static void print_usage(cli_session_t *s, const cli_cmd_t *c)
+{
+    const char *p = c->usage;
+    bool first = true;
+    while (p && *p)
+    {
+        const char *nl = strchr(p, '\n');
+        size_t len = nl ? (size_t)(nl - p) : strlen(p);
+        const char *tab = memchr(p, '\t', len);
+        size_t alen = tab ? (size_t)(tab - p) : len;
+        char form[64] = "";
+        /* an empty argument field after the first line continues the
+         * previous description */
+        if (first || alen)
+            snprintf(form, sizeof(form), "%s%s%.*s", c->name, alen ? " " : "", (int)alen, p);
+        first = false;
+        if (tab)
+            cli_printf(s, "  %-38s %.*s\n", form, (int)(len - alen - 1), tab + 1);
+        else
+            cli_printf(s, "  %s\n", form);
+        p = nl ? nl + 1 : NULL;
+    }
+}
+
+/* Overview order; commands not listed here follow at the end. */
+static const char *const k_help_order[] = {"status", "gnss", "ptp", "net", "sys", "config", "ssh",
+                                           "log",    "reboot", "help", "exit"};
+
+static bool help_listed(const char *name)
+{
+    for (size_t i = 0; i < sizeof(k_help_order) / sizeof(k_help_order[0]); i++)
+        if (!strcmp(k_help_order[i], name))
+            return true;
+    return false;
+}
+
 static int cmd_help(cli_session_t *s, int argc, char **argv)
 {
     if (argc > 1)
@@ -150,17 +187,20 @@ static int cmd_help(cli_session_t *s, int argc, char **argv)
             cli_printf(s, "unknown command '%s'\n", argv[1]);
             return 1;
         }
-        cli_printf(s, "%s %s\n  %s\n", c->name, c->args ? c->args : "", c->help);
+        print_usage(s, c);
         return 0;
     }
-    for (size_t i = 0; i < s_ncmds; i++)
+    cli_printf(s, "Commands (values with spaces in quotes, 'help <command>' for one command):\n");
+    for (size_t i = 0; i < sizeof(k_help_order) / sizeof(k_help_order[0]); i++)
     {
-        if (!s->remote && !strcmp(s_cmds[i]->name, "exit"))
+        const cli_cmd_t *c = find_cmd(k_help_order[i]);
+        if (!c || (!s->remote && !strcmp(c->name, "exit")))
             continue;
-        char usage[64];
-        snprintf(usage, sizeof(usage), "%s %s", s_cmds[i]->name, s_cmds[i]->args ? s_cmds[i]->args : "");
-        cli_printf(s, "  %-34s %s\n", usage, s_cmds[i]->help);
+        print_usage(s, c);
     }
+    for (size_t i = 0; i < s_ncmds; i++)
+        if (!help_listed(s_cmds[i]->name))
+            print_usage(s, s_cmds[i]);
     return 0;
 }
 
@@ -325,7 +365,7 @@ static int cmd_config(cli_session_t *s, int argc, char **argv)
         free(json);
         return 0;
     }
-    cli_printf(s, "usage: config [<prefix>] | get <key> | set <key> <value>... | reset <key>|all | export | import <json>\n");
+    cli_printf(s, "unknown subcommand, see 'help config'\n");
     return 1;
 }
 
@@ -366,10 +406,26 @@ static int cmd_log(cli_session_t *s, int argc, char **argv)
 }
 
 static const cli_cmd_t k_generic_cmds[] = {
-    {"help", "[<command>]", "list commands", cmd_help},
-    {"config", "[<prefix>] | get | set | reset | export | import", "show and change settings", cmd_config},
-    {"log", "[none|error|warn|info [<tag>]]", "show/set the console log level until reboot", cmd_log},
-    {"exit", "", "end the session", cmd_exit},
+    {"help",
+     "\tthis overview\n"
+     "<command>\tonly that command",
+     cmd_help},
+    {"config",
+     "\tlist all settings with their values\n"
+     "<prefix>\tsettings starting with <prefix>, e.g. 'config net.'\n"
+     "get <key>...\tshow single settings\n"
+     "set <key> <value>...\tchange settings (several key/value pairs at once)\n"
+     "reset <key>\tone setting back to its default\n"
+     "reset all\tall settings back to the defaults\n"
+     "export\tchanged settings as JSON\n"
+     "import '<json>'\tapply settings from JSON (format of config export)",
+     cmd_config},
+    {"log",
+     "\tshow the console log level\n"
+     "<level> [<tag>]\tset it until reboot: none, error, warn, info\n"
+     "\t(permanently: config set log.level <level>)",
+     cmd_log},
+    {"exit", "\tend the SSH session (also Ctrl-D)", cmd_exit},
 };
 
 __attribute__((constructor)) static void cli_register_generic(void)
@@ -416,7 +472,9 @@ void cli_serial_start(void)
     {
         if (!strcmp(s_cmds[i]->name, "exit"))
             continue;
-        const esp_console_cmd_t ec = {.command = s_cmds[i]->name, .help = s_cmds[i]->help, .func = serial_dispatch};
+        /* esp_console's own help isn't used (ours is 'help'); it only needs a
+         * non-NULL hint */
+        const esp_console_cmd_t ec = {.command = s_cmds[i]->name, .help = "", .func = serial_dispatch};
         esp_console_cmd_register(&ec);
     }
     e = esp_console_start_repl(repl);

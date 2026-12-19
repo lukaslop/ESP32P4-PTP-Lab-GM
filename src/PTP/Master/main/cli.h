@@ -36,8 +36,10 @@ typedef int (*cli_fn_t)(cli_session_t *s, int argc, char **argv);
 typedef struct
 {
     const char *name;
-    const char *args; /* usage, e.g. "[<group>|get <key>|set <key> <value>...]" */
-    const char *help; /* one line */
+    /* One line per form of the command: "<arguments>\t<description>", lines
+     * separated by \n. The first line is the command without arguments (or
+     * its main form) and doubles as the short description. Shown by help. */
+    const char *usage;
     cli_fn_t fn;
 } cli_cmd_t;
 

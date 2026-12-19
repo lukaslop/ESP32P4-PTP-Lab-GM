@@ -208,13 +208,22 @@ static int cmd_reboot(cli_session_t *s, int argc, char **argv)
 }
 
 static const cli_cmd_t k_main_cmds[] = {
-    {"status", "", "clock, GNSS, network and PTP overview", cmd_status},
-    {"gnss", "[sats]", "GNSS receiver details", cmd_gnss},
-    {"ptp", "", "PTP ports and counters", cmd_ptp},
-    {"net", "", "network interface", cmd_net},
-    {"sys", "", "firmware, memory, reset reason", cmd_sys},
-    {"ssh", "", "SSH server: host key fingerprint and sessions", cmd_ssh},
-    {"reboot", "", "restart the unit", cmd_reboot},
+    {"status", "\tclock, GNSS, network and PTP overview", cmd_status},
+    {"gnss",
+     "\tGNSS receiver: module, survey, fix\n"
+     "sats\tadditionally the satellites in view",
+     cmd_gnss},
+    {"ptp", "\tPTP ports, clients and counters", cmd_ptp},
+    {"net", "\tnetwork: link, address, gateway, DNS", cmd_net},
+    {"sys", "\tfirmware version, memory, reset reason", cmd_sys},
+    {"ssh",
+     "\tSSH server: host key, login methods, open sessions\n"
+     "keys\tlist the authorized public keys\n"
+     "key add <type> <key> [<comment>]\tauthorize a public key: one line of\n"
+     "\t~/.ssh/id_ed25519.pub (Ed25519 or ECDSA)\n"
+     "key del <n>\tremove key number <n> (as listed by 'ssh keys')",
+     cmd_ssh},
+    {"reboot", "\trestart the unit", cmd_reboot},
 };
 
 static void cli_cmds_register(void)
