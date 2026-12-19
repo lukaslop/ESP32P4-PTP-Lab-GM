@@ -90,6 +90,10 @@ typedef enum
       "sh1106|ssd1306|ssd1315", SF_REBOOT, "display", "Controller", "SH1106: 1.3\" modules, SSD1306/SSD1315: 0.96\".") \
     X(DISP_CYCLE, "display.cycle_s", "d_cyc", ST_INT, SETTINGS_DEF_DISP_CYCLE, NULL, 0, 3600, NULL, 0, "display",  \
       "Cycle screens every (s)", "0 = only with the button.")                                                     \
+    X(LOG_LEVEL, "log.level", "l_lvl", ST_ENUM, 1, NULL, 0, CONFIG_LOG_MAXIMUM_LEVEL, "none|error|warn|info|debug", \
+      0, "system", "Console log level", "Messages on the serial console. error: only problems.")                \
+    X(SSH_EN, "ssh.enable", "s_en", ST_BOOL, 1, NULL, 0, 1, NULL, SF_REBOOT, "system", "SSH CLI",                   \
+      "Command line over SSH (port 22), same login as the web settings and OTA.")                                  \
     X(PIN_GNSS_RX, "pin.gnss_rx", "g_rx", ST_GPIO, CONFIG_PTP_GNSS_RX_GPIO, NULL, 0, 0, NULL, SF_REBOOT, "pins",    \
       "GNSS RX (module TX)", NULL)                                                                                 \
     X(PIN_GNSS_TX, "pin.gnss_tx", "g_tx", ST_GPIO, CONFIG_PTP_GNSS_TX_GPIO, NULL, 0, 0, NULL, SF_REBOOT, "pins",    \
@@ -228,6 +232,8 @@ int settings_parse_flat_json(char *buf, const char **keys, const char **vals, in
  * build-time one from password.txt. */
 bool settings_auth_check(const char *b64);
 bool settings_auth_configured(void); /* false: no credential at all */
+/* Same check for a user name and password (SSH). */
+bool settings_auth_check_userpass(const char *user, size_t ulen, const char *pass, size_t plen);
 
 /* GPIOs offered for the pin settings (header pins of the board, minus what
  * the firmware reserves). */

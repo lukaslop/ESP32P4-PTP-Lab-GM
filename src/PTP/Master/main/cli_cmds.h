@@ -1,0 +1,225 @@
+/* ============================================================================
+ *  cli_cmds.h  --  CLI commands that read the timing core (main.c TU)
+ *
+ *  Included from main.c after web_server.h, like the web handlers, so the
+ *  commands can read the same globals. Generic commands (help, config, log)
+ *  are in cli.c. Register with cli_cmds_register() before the console starts.
+ * ============================================================================ */
+#ifndef CLI_CMDS_H
+#define CLI_CMDS_H
+
+#include "cli.h"
+#include "cli_ssh.h"
+
+static void cli_fmt_duration(char *out, size_t n, int64_t s)
+{
+    if (s >= 86400)
+        snprintf(out, n, "%lldd %02lld:%02lld:%02lld", (long long)(s / 86400), (long long)(s % 86400 / 3600),
+                 (long long)(s % 3600 / 60), (long long)(s % 60));
+    else
+        snprintf(out, n, "%02lld:%02lld:%02lld", (long long)(s / 3600), (long long)(s % 3600 / 60),
+                 (long long)(s % 60));
+}
+
+static const char *cli_gnss_state(void)
+{
+    const char *err = g_timing_error_step;
+#if CONFIG_PTP_GNSS_LG290P
+    return err ? "error" : lg290p_state();
+#elif CONFIG_PTP_GNSS_ZEDF9P
+    return err ? "error" : ubx_state();
+#else
+    return err ? "error" : (g_timing_config_ok ? "ready" : (initialization_sequence_done ? "done" : "configure"));
+#endif
+}
+
+static int cmd_status(cli_session_t *s, int argc, char **argv)
+{
+    int64_t now_ms = esp_timer_get_time() / 1000;
+    char up[32], locked[32] = "-";
+    cli_fmt_duration(up, sizeof(up), (now_ms - g_boot_time_ms) / 1000);
+    led_state_t st = atomic_load(&s_led_state);
+    if (st == LED_STATE_LOCKED && g_lock_acquired_ms > 0)
+        cli_fmt_duration(locked, sizeof(locked), (now_ms - g_lock_acquired_ms) / 1000);
+
+    const esp_app_desc_t *app = esp_app_get_description();
+    cli_printf(s, "%s %s, up %s\n", app->project_name, app->version, up);
+    cli_printf(s, "clock      %s%s, locked for %s\n", web_state_str(st),
+               g_i_am_master ? " (grandmaster)" : " (passive: better master on the LAN)", locked);
+    cli_printf(s, "offset     %+lld ns   freq %+.1f ppb\n", (long long)g_last_offset, g_freq_ppb);
+
+    time_t last = g_last_gnss_update;
+    long age = (long)(time(NULL) - last);
+    char utc[32] = "-";
+    if (g_gnss_valid && g_gnss_seconds > 1577836800LL)
+    {
+        struct tm tl;
+        time_t t = g_gnss_seconds;
+        localtime_r(&t, &tl);
+        strftime(utc, sizeof(utc), "%Y-%m-%d %H:%M:%S %Z", &tl);
+    }
+    cli_printf(s, "gnss       %s %s, %s, %u sats used, fix %s, time %s%s\n", GNSS_MODULE_NAME, cli_gnss_state(),
+               g_gnss_valid && age < 3 ? "valid" : "no valid time", (unsigned)g_gnss_sv_used,
+               g_gnss_fix_mode == 3 ? "3D" : (g_gnss_fix_mode == 2 ? "2D" : "none"), utc,
+               age > 3 && last ? " (stale)" : "");
+    cli_printf(s, "pps        %" PRIu32 " edges, %" PRIu32 " missing, %" PRIu32 " extra\n", g_pps_capture_seq,
+               g_pps_coast_missing, g_pps_coast_extra);
+
+    char ip[20] = "-";
+    if (g_eth_netif)
+    {
+        esp_netif_ip_info_t ii;
+        if (esp_netif_get_ip_info(g_eth_netif, &ii) == ESP_OK && ii.ip.addr)
+            snprintf(ip, sizeof(ip), IPSTR, IP2STR(&ii.ip));
+    }
+    cli_printf(s, "network    link %s, %s%s\n", atomic_load(&g_link_up) ? "up" : "DOWN", ip,
+               g_static_applied ? " (static)" : "");
+    cli_printf(s, "ptp        L2 domain %d: %d clients", (int)PTP_DOMAIN, slave_active_count());
+    if (g1_running)
+        cli_printf(s, " | G.8275.1 domain %d: %d peers", G1_DOMAIN, g1_active_peers());
+    if (g2_running)
+        cli_printf(s, " | G.8275.2 domain %d: %d clients", G2_DOMAIN, g2_active_clients());
+    cli_printf(s, "\nntp        %d clients, %" PRIu32 " requests\n", ntp_active_clients(), g_ntp_requests);
+    if (settings_reboot_required())
+        cli_printf(s, "note       saved settings are waiting for a reboot\n");
+    return 0;
+}
+
+static int cmd_gnss(cli_session_t *s, int argc, char **argv)
+{
+    const char *err = g_timing_error_step;
+    cli_printf(s, "module     %s, state %s%s%s\n", GNSS_MODULE_NAME, cli_gnss_state(), err ? ", failed at " : "",
+               err ? err : "");
+#if CONFIG_PTP_GNSS_LG290P
+    lg290p_survey_t sv;
+    lg290p_get_survey(&sv);
+    cli_printf(s, "firmware   %s, %" PRIu32 " baud\n", lg290p_version(), lg290p_baud());
+    cli_printf(s, "survey     valid %d, %" PRIu32 "/%" PRIu32 " observations, mean accuracy %.2f m\n", sv.valid,
+               sv.obs, sv.cfg_dur, sv.mean_acc_m);
+#elif CONFIG_PTP_GNSS_ZEDF9P
+    ubx_survey_t sv;
+    ubx_get_survey(&sv);
+    cli_printf(s, "firmware   %s, %" PRIu32 " baud\n", ubx_version(), ubx_baud());
+    cli_printf(s, "survey     %s, %" PRIu32 "/%" PRIu32 " s, %" PRIu32 " observations, mean accuracy %.2f m\n",
+               sv.valid == 2 ? "valid" : (sv.valid == 1 ? "in progress" : "-"), sv.dur_s, sv.min_dur_s, sv.obs,
+               sv.mean_acc_m);
+#else
+    cli_printf(s, "baud       %" PRIu32 "\n", allystar_timing_baud());
+#endif
+    cli_printf(s, "fix        %s, %u sats used, PDOP %.2f HDOP %.2f VDOP %.2f\n",
+               g_gnss_fix_mode == 3 ? "3D" : (g_gnss_fix_mode == 2 ? "2D" : "none"), (unsigned)g_gnss_sv_used,
+               g_gnss_pdop_x100 / 100.0, g_gnss_hdop_x100 / 100.0, g_gnss_vdop_x100 / 100.0);
+    cli_printf(s, "TAI-UTC    %d s\n", g_utc_offset);
+    if (argc > 1 && !strcmp(argv[1], "sats"))
+    {
+        int64_t now = esp_timer_get_time() / 1000;
+        cli_printf(s, "  sys  sv   elev  azim  C/N0  used\n");
+        for (int i = 0; i < SAT_TABLE_MAX; i++)
+        {
+            sat_entry_t e = g_sats[i]; /* copy: written by gnss_task */
+            if (!e.talker[0] || now - e.seen_ms > SAT_TABLE_EXPIRE_MS)
+                continue;
+            cli_printf(s, "  %-3.2s  %3u  %4d  %4d  %4u  %s\n", e.talker, (unsigned)e.prn, e.elev, e.az,
+                       (unsigned)e.snr, (e.used_ms && now - e.used_ms < SAT_USED_FRESH_MS) ? "yes" : "");
+        }
+    }
+    return 0;
+}
+
+static int cmd_ptp(cli_session_t *s, int argc, char **argv)
+{
+    cli_printf(s, "clock id   %02X%02X%02X.%02X%02X.%02X%02X%02X\n", g_clock_id[0], g_clock_id[1], g_clock_id[2],
+               g_clock_id[3], g_clock_id[4], g_clock_id[5], g_clock_id[6], g_clock_id[7]);
+    cli_printf(s, "role       %s, priority1 %u, priority2 %u\n", g_i_am_master ? "grandmaster" : "passive",
+               (unsigned)atomic_load(&g_priority1), (unsigned)atomic_load(&g_priority2));
+    cli_printf(s, "L2 default domain %d: %d clients, sync seq %u\n", (int)PTP_DOMAIN, slave_active_count(),
+               (unsigned)g_sync_seq);
+    if (g1_running)
+        cli_printf(s,
+                   "G.8275.1   domain %d, %02x-%02x-%02x-%02x-%02x-%02x, %d peers, %" PRIu32 " Delay_Req, %" PRIu32
+                   " without timestamp, %" PRIu32 " TX errors\n",
+                   G1_DOMAIN, G1_MCAST_MAC[0], G1_MCAST_MAC[1], G1_MCAST_MAC[2], G1_MCAST_MAC[3], G1_MCAST_MAC[4],
+                   G1_MCAST_MAC[5], g1_active_peers(), atomic_load(&g1_dreq_rx), atomic_load(&g1_dreq_no_ts),
+                   atomic_load(&g1_tx_errors));
+    else
+        cli_printf(s, "G.8275.1   off\n");
+    if (g2_running)
+        cli_printf(s,
+                   "G.8275.2   domain %d, %d clients, %" PRIu32 " grants, %" PRIu32 " denials, %" PRIu32
+                   " Delay_Req\n",
+                   G2_DOMAIN, g2_active_clients(), g2_grants, g2_denials, g2_dreq_rx);
+    else
+        cli_printf(s, "G.8275.2   off\n");
+    return 0;
+}
+
+static int cmd_net(cli_session_t *s, int argc, char **argv)
+{
+    cli_printf(s, "link       %s\n", atomic_load(&g_link_up) ? "up" : "down");
+    cli_printf(s, "mac        %02X:%02X:%02X:%02X:%02X:%02X\n", g_src_mac[0], g_src_mac[1], g_src_mac[2],
+               g_src_mac[3], g_src_mac[4], g_src_mac[5]);
+    cli_printf(s, "hostname   %s\n", g_hostname[0] ? g_hostname : "-");
+    esp_netif_ip_info_t ii = {0};
+    if (g_eth_netif)
+        esp_netif_get_ip_info(g_eth_netif, &ii);
+    cli_printf(s, "address    " IPSTR " / " IPSTR ", gateway " IPSTR " (%s)\n", IP2STR(&ii.ip), IP2STR(&ii.netmask),
+               IP2STR(&ii.gw), g_static_applied ? (NET_STATIC_MODE ? "static" : "static fallback") : "DHCP");
+    esp_netif_dns_info_t dns = {0};
+    if (g_eth_netif && esp_netif_get_dns_info(g_eth_netif, ESP_NETIF_DNS_MAIN, &dns) == ESP_OK &&
+        dns.ip.u_addr.ip4.addr)
+        cli_printf(s, "dns        " IPSTR "\n", IP2STR(&dns.ip.u_addr.ip4));
+    if (settings_net_guard_active())
+        cli_printf(s, "note       new network settings, confirmed by this session\n");
+    return 0;
+}
+
+static int cmd_sys(cli_session_t *s, int argc, char **argv)
+{
+    const esp_app_desc_t *app = esp_app_get_description();
+    cli_printf(s, "firmware   %s %s, built %s %s, IDF %s\n", app->project_name, app->version, app->date, app->time,
+               app->idf_ver);
+    cli_printf(s, "heap       %u free, %u minimum, %u largest block (internal)\n",
+               (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+               (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
+               (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+    cli_printf(s, "emac       %" PRIu32 " restarts\n", g_emac_restart_count);
+    cli_printf(s, "reset      %s\n", reset_reason_str(esp_reset_reason()));
+    return 0;
+}
+
+static void cli_reboot_task(void *arg)
+{
+    vTaskDelay(pdMS_TO_TICKS(500));
+    esp_restart();
+}
+
+static int cmd_reboot(cli_session_t *s, int argc, char **argv)
+{
+    if (atomic_load(&g_ota_in_progress))
+    {
+        cli_printf(s, "a firmware update is in progress, not rebooting\n");
+        return 1;
+    }
+    ESP_LOGW("CLI", "%s: reboot", s->origin);
+    cli_printf(s, "rebooting...\n");
+    s->exit = true;
+    xTaskCreate(cli_reboot_task, "cli_reboot", 2048, NULL, 5, NULL);
+    return 0;
+}
+
+static const cli_cmd_t k_main_cmds[] = {
+    {"status", "", "clock, GNSS, network and PTP overview", cmd_status},
+    {"gnss", "[sats]", "GNSS receiver details", cmd_gnss},
+    {"ptp", "", "PTP ports and counters", cmd_ptp},
+    {"net", "", "network interface", cmd_net},
+    {"sys", "", "firmware, memory, reset reason", cmd_sys},
+    {"ssh", "", "SSH server: host key fingerprint and sessions", cmd_ssh},
+    {"reboot", "", "restart the unit", cmd_reboot},
+};
+
+static void cli_cmds_register(void)
+{
+    cli_register(k_main_cmds, sizeof(k_main_cmds) / sizeof(k_main_cmds[0]));
+}
+
+#endif /* CLI_CMDS_H */

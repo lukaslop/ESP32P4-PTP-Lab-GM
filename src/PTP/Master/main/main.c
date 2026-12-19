@@ -127,6 +127,7 @@
 #include <math.h>
 #include "gnss_module.h" /* TAU1201 or LG290P configurator (Kconfig) */
 #include "settings.h"     /* runtime configuration (NVS), CFG_I / CFG_S */
+#include "cli.h"          /* command line (cli.c, cli_cmds.h, cli_ssh.c) */
 #include "mac_hostname.h" /* deterministic MAC -> hostname (components/mac_hostname) */
 
 /* ═════════════════════════════════════════════════════════════════════════
@@ -6984,6 +6985,7 @@ static void offset_hist_start(void)
 #include "g8275_1.h"
 #include "metrics.h"
 #include "web_server.h"
+#include "cli_cmds.h" /* CLI commands on the timing core (serial console, SSH) */
 
 /* Live settings (no reboot): applied at boot and whenever they change. */
 static void settings_live_changed(cfg_id_t id)
@@ -6994,6 +6996,9 @@ static void settings_live_changed(cfg_id_t id)
         /* Only on boot / change: newlib keeps a little per setenv/tzset. */
         setenv("TZ", CFG_S(TIME_TZ), 1);
         tzset();
+        break;
+    case CFG_LOG_LEVEL:
+        cli_apply_log_level();
         break;
     case CFG_PTP_PRIO1:
         atomic_store(&g_priority1, (uint8_t)CFG_I(PTP_PRIO1));
@@ -7010,15 +7015,13 @@ void app_main(void)
 {
     // If your loggin is not working (nothing is being produced at serial output), look at sdkconfig.defaults to know why
     // and re-enable it, if desired
-    esp_log_level_set("*", ESP_LOG_INFO);
-    // esp_log_level_set("*", ESP_LOG_WARN);
-    //  esp_log_level_set("PTP_SERVER", ESP_LOG_INFO);
 
     /* Runtime configuration first: everything below reads it (pins, network,
      * PTP ports). Then the boot-button factory reset, before the button pin
      * is used for anything else. */
     settings_init();
     settings_boot_button_check();
+    cli_apply_log_level(); /* log.level, default error: a quiet console */
     settings_set_live_callback(settings_live_changed);
     settings_live_changed(CFG_TIME_TZ);
     settings_live_changed(CFG_PTP_PRIO1);
@@ -7261,4 +7264,9 @@ void app_main(void)
      * once link comes up. The IP event handler already handles this. */
     web_server_start();
     settings_net_guard_start(); /* roll back untested network settings if nobody reaches us */
+
+    /* Command line: serial console (no login) and SSH (admin login) */
+    cli_cmds_register();
+    cli_ssh_start();
+    cli_serial_start();
 }

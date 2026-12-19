@@ -11,8 +11,13 @@ CONFIG_ESP_NETIF_L2_TAP=y
 CONFIG_ESP_CONSOLE_SECONDARY_NONE=y
 CONFIG_SPI_FLASH_SUPPORT_BOYA_CHIP=y
 CONFIG_LWIP_MAX_HOSTNAME_LEN=32
-# httpd (8 open + listen + ctrl) + NTP socket
-CONFIG_LWIP_MAX_SOCKETS=16
+# httpd (8 open + listen + ctrl) + NTP + G.8275.2 + SSH (listen + 2 sessions)
+CONFIG_LWIP_MAX_SOCKETS=20
+# Quiet console: startup/bootloader only warnings; the app sets its level from
+# the setting log.level (default error) and can raise it up to info at runtime.
+CONFIG_BOOTLOADER_LOG_LEVEL_WARN=y
+CONFIG_LOG_DEFAULT_LEVEL_WARN=y
+CONFIG_LOG_MAXIMUM_LEVEL_INFO=y
 # Totally and completely remove even the calls to logging functions at compile time, something
 # that esp_log_level_set("*", ESP_LOG_NONE), since it leaves at least the evaluation cycle(s)
 # behind. Useful to squeeze the very last bit of performance from the chip. Needs a full clear and the
@@ -60,3 +65,5 @@ CONFIG_LWIP_MAX_SOCKETS=16
 
 # PPS ISR calls gptimer_get_raw_count()/gptimer_get_captured_count(): keep them in IRAM
 CONFIG_GPTIMER_CTRL_FUNC_IN_IRAM=y
+# wolfSSL runs in the SSH session tasks (own stacks), not in the main task
+CONFIG_ESP_WOLFSSL_NO_STACK_SIZE_BUILD_WARNING=y

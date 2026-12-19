@@ -12,6 +12,8 @@ idf_component_register(
     SRCS
         "main.c"
         "settings.c"
+        "cli.c"
+        "cli_ssh.c"
         "${GNSS_SRC}"
     INCLUDE_DIRS "."
     EMBED_TXTFILES "settings.html"
@@ -25,7 +27,9 @@ idf_component_register(
         # peripherals & display
         driver esp_driver_gpio esp_driver_gptimer esp_driver_mcpwm esp_driver_tsens esp_driver_uart esp_hw_support u8g2 u8g2-hal-esp-idf
         # web
-        esp_http_server
+        esp_http_server console
+        # SSH CLI (GPLv3, see cli_ssh.h)
+        wolfssh wolfssl
         # local components
         mac_hostname
 )

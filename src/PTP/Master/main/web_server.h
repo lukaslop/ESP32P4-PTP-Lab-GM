@@ -136,6 +136,24 @@ static esp_err_t root_handler(httpd_req_t *req)
 
 /* Translate the led_state_t enum (defined in main.c) into the strings the
  * front-end expects. */
+static const char *reset_reason_str(esp_reset_reason_t r)
+{
+    switch (r)
+    {
+    case ESP_RST_POWERON: return "power-on";
+    case ESP_RST_EXT: return "external pin";
+    case ESP_RST_SW: return "software (reboot/OTA)";
+    case ESP_RST_PANIC: return "panic (crash)";
+    case ESP_RST_INT_WDT: return "interrupt watchdog";
+    case ESP_RST_TASK_WDT: return "task watchdog";
+    case ESP_RST_WDT: return "other watchdog";
+    case ESP_RST_DEEPSLEEP: return "deep sleep";
+    case ESP_RST_BROWNOUT: return "brownout";
+    case ESP_RST_SDIO: return "SDIO";
+    default: return "unknown";
+    }
+}
+
 static const char *web_state_str(led_state_t s)
 {
     switch (s)
@@ -621,6 +639,7 @@ static esp_err_t status_handler(httpd_req_t *req)
         long tz_off = (long)(my_timegm(&lt) - us);
         off = web_append(buf, BUF_SZ, off, "\"tz\":{\"posix\":\"%s\",\"offset_s\":%ld,\"abbr\":\"%s\"},",
                          CFG_S(TIME_TZ), tz_off, tzname[lt.tm_isdst > 0 ? 1 : 0]);
+        off = web_append(buf, BUF_SZ, off, "\"reset_reason\":\"%s\",", reset_reason_str(esp_reset_reason()));
         off = web_append(buf, BUF_SZ, off, "\"settings\":{\"reboot_required\":%s,\"net_guard\":%s},",
                          settings_reboot_required() ? "true" : "false",
                          settings_net_guard_active() ? "true" : "false");

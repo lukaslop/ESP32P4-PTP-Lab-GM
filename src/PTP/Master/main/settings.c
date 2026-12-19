@@ -1104,6 +1104,21 @@ bool settings_auth_configured(void)
     return r;
 }
 
+bool settings_auth_check_userpass(const char *user, size_t ulen, const char *pass, size_t plen)
+{
+    char cred[200], b64[280];
+    if (ulen + plen + 2 > sizeof(cred) || memchr(user, ':', ulen))
+        return false;
+    memcpy(cred, user, ulen);
+    cred[ulen] = ':';
+    memcpy(cred + ulen + 1, pass, plen);
+    cred[ulen + 1 + plen] = '\0';
+    b64_encode(cred, b64, sizeof(b64));
+    bool ok = settings_auth_check(b64);
+    memset(cred, 0, sizeof(cred));
+    return ok;
+}
+
 bool settings_auth_check(const char *b64)
 {
     xSemaphoreTake(s_mtx, portMAX_DELAY);
