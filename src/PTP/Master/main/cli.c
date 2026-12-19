@@ -12,6 +12,7 @@
 #include <ctype.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "freertos/semphr.h"
 #include "esp_log.h"
 #include "esp_console.h"
 #include "esp_stdio_cli_config.h"
@@ -384,11 +385,147 @@ void cli_apply_log_level(void)
     esp_log_level_set("*", (esp_log_level_t)CFG_I(LOG_LEVEL));
 }
 
+/* ── Log ring buffer ────────────────────────────────────────────────────── *
+ * The ESP-IDF log output function is wrapped: every line still goes to the
+ * serial console and is also copied into s_ring. Positions are byte counts
+ * since boot, so a reader can tell when it was overtaken. */
+#define LOG_RING_SIZE 8192
+static char s_ring[LOG_RING_SIZE];
+static uint32_t s_ring_head; /* bytes ever written */
+static portMUX_TYPE s_ring_lock = portMUX_INITIALIZER_UNLOCKED;
+static vprintf_like_t s_log_out;
+/* Formatting buffer: static (not on the stack of whatever task logs, some
+ * system tasks have little headroom), guarded by a mutex. */
+static char s_cap_buf[200];
+static SemaphoreHandle_t s_cap_mtx;
+
+static int log_capture(const char *fmt, va_list ap)
+{
+    va_list ap2;
+    va_copy(ap2, ap);
+    int r = s_log_out ? s_log_out(fmt, ap) : vprintf(fmt, ap);
+    /* Busy (another task is logging right now): the line still reached the
+     * console, it just isn't kept for 'log show'. Never block the logger. */
+    if (s_cap_mtx && xSemaphoreTake(s_cap_mtx, pdMS_TO_TICKS(5)) == pdTRUE)
+    {
+        int n = vsnprintf(s_cap_buf, sizeof(s_cap_buf), fmt, ap2);
+        if (n > (int)sizeof(s_cap_buf) - 1)
+        {
+            n = sizeof(s_cap_buf) - 1;
+            s_cap_buf[n - 1] = '\n'; /* cut long lines, keep the line structure */
+        }
+        if (n > 0)
+        {
+            portENTER_CRITICAL(&s_ring_lock);
+            for (int i = 0; i < n; i++)
+                s_ring[(s_ring_head + i) % LOG_RING_SIZE] = s_cap_buf[i];
+            s_ring_head += n;
+            portEXIT_CRITICAL(&s_ring_lock);
+        }
+        xSemaphoreGive(s_cap_mtx);
+    }
+    va_end(ap2);
+    return r;
+}
+
+void cli_log_capture_start(void)
+{
+    if (s_log_out)
+        return;
+    s_cap_mtx = xSemaphoreCreateMutex();
+    s_log_out = esp_log_set_vprintf(log_capture);
+}
+
+/* Copy up to n-1 bytes from *pos on, NUL-terminate. *lost = bytes that were
+ * overwritten before they could be read. */
+static size_t ring_read(uint32_t *pos, char *out, size_t n, uint32_t *lost)
+{
+    size_t got = 0;
+    *lost = 0;
+    portENTER_CRITICAL(&s_ring_lock);
+    uint32_t head = s_ring_head;
+    if (head - *pos > LOG_RING_SIZE)
+    {
+        *lost = head - *pos - LOG_RING_SIZE;
+        *pos = head - LOG_RING_SIZE;
+    }
+    while (*pos != head && got < n - 1)
+        out[got++] = s_ring[(*pos)++ % LOG_RING_SIZE];
+    portEXIT_CRITICAL(&s_ring_lock);
+    out[got] = '\0';
+    return got;
+}
+
 static int cmd_log(cli_session_t *s, int argc, char **argv)
 {
+    if (argc >= 2 && !strcmp(argv[1], "show"))
+    {
+        uint32_t pos = s_ring_head > LOG_RING_SIZE ? s_ring_head - LOG_RING_SIZE : 0, lost;
+        char buf[256];
+        bool first = pos > 0;
+        size_t n;
+        while ((n = ring_read(&pos, buf, sizeof(buf), &lost)) > 0)
+        {
+            char *p = buf;
+            if (first) /* the oldest line in the ring is usually cut: skip it */
+            {
+                char *nl = strchr(p, '\n');
+                if (!nl)
+                    continue;
+                p = nl + 1;
+                first = false;
+            }
+            cli_puts(s, p);
+        }
+        if (s_ring_head == 0)
+            cli_printf(s, "(no log lines since boot at the current level; try 'log follow info')\n");
+        return 0;
+    }
+    if (argc >= 2 && !strcmp(argv[1], "follow"))
+    {
+        if (!s->poll_input)
+        {
+            cli_printf(s, "the log already appears on this console\n");
+            return 1;
+        }
+        int lvl = -1;
+        if (argc > 2)
+        {
+            lvl = level_from_name(argv[2]);
+            if (lvl < 0 || lvl > CONFIG_LOG_MAXIMUM_LEVEL)
+            {
+                cli_printf(s, "levels: none, error, warn, info\n");
+                return 1;
+            }
+            esp_log_level_set("*", (esp_log_level_t)lvl);
+        }
+        cli_printf(s, "following the log at level %s, any key ends\n",
+                   k_levels[lvl >= 0 ? lvl : CFG_I(LOG_LEVEL)]);
+        portENTER_CRITICAL(&s_ring_lock);
+        uint32_t pos = s_ring_head, lost;
+        portEXIT_CRITICAL(&s_ring_lock);
+        char buf[512];
+        for (;;)
+        {
+            size_t n = ring_read(&pos, buf, sizeof(buf), &lost);
+            if (lost)
+                cli_printf(s, "[... %u bytes of log skipped ...]\n", (unsigned)lost);
+            if (n)
+                cli_puts(s, buf);
+            /* short poll while lines are pending, otherwise wait a little */
+            int c = s->poll_input(s, n ? 10 : 100);
+            if (c == -2 || c >= 0)
+                break;
+        }
+        if (lvl >= 0)
+            cli_apply_log_level(); /* back to log.level */
+        cli_printf(s, "\n");
+        return 0;
+    }
     if (argc == 1)
     {
-        cli_printf(s, "log level: %s (setting log.level). Logs go to the serial console.\n",
+        cli_printf(s, "log level: %s (setting log.level). Logs go to the serial console and\n"
+                      "into a RAM buffer: 'log show' (recent lines), 'log follow [<level>]' (live).\n",
                    k_levels[CFG_I(LOG_LEVEL)]);
         return 0;
     }
@@ -423,7 +560,10 @@ static const cli_cmd_t k_generic_cmds[] = {
     {"log",
      "\tshow the console log level\n"
      "<level> [<tag>]\tset it until reboot: none, error, warn, info\n"
-     "\t(permanently: config set log.level <level>)",
+     "\t(permanently: config set log.level <level>)\n"
+     "show\trecent log lines (last 8 KB since boot)\n"
+     "follow [<level>]\tshow new log lines live until a key is pressed (SSH);\n"
+     "\twith a level only while following, e.g. 'log follow info'",
      cmd_log},
     {"exit", "\tend the SSH session (also Ctrl-D)", cmd_exit},
 };

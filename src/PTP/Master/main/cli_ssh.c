@@ -425,6 +425,24 @@ static void ssh_write(cli_session_t *cs, const char *data, size_t len)
     }
 }
 
+/* Input while a command runs (log follow): one byte, -1 timeout, -2 gone */
+static int ssh_poll_input(cli_session_t *cs, int timeout_ms)
+{
+    ssh_sess_t *s = cs->ctx;
+    struct timeval tv = {.tv_sec = timeout_ms / 1000, .tv_usec = (timeout_ms % 1000) * 1000};
+    setsockopt(s->fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    uint8_t b;
+    int r = wolfSSH_stream_read(s->ssh, &b, 1);
+    struct timeval one = {.tv_sec = 1, .tv_usec = 0}; /* the shell loop's timeout */
+    setsockopt(s->fd, SOL_SOCKET, SO_RCVTIMEO, &one, sizeof(one));
+    if (r > 0)
+        return b;
+    int e = wolfSSH_get_error(s->ssh);
+    if (r == WS_WANT_READ || e == WS_WANT_READ || e == WS_REKEYING || e == WS_CHAN_RXD || r == 0)
+        return -1;
+    return -2;
+}
+
 /* ── Authentication ─────────────────────────────────────────────────────── */
 static bool user_ok(const WS_UserAuthData *d)
 {
@@ -609,7 +627,8 @@ static void session_finish(ssh_sess_t *s, int status)
 static void session_task(void *arg)
 {
     ssh_sess_t *s = arg;
-    s->cli = (cli_session_t){.write = ssh_write, .ctx = s, .origin = s->origin, .remote = true};
+    s->cli = (cli_session_t){
+        .write = ssh_write, .poll_input = ssh_poll_input, .ctx = s, .origin = s->origin, .remote = true};
     snprintf(s->origin, sizeof(s->origin), "ssh %s", s->peer);
 
     s->ssh = wolfSSH_new(s_ctx);

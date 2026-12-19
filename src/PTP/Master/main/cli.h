@@ -25,6 +25,10 @@ typedef struct cli_session cli_session_t;
 struct cli_session
 {
     void (*write)(cli_session_t *s, const char *data, size_t len);
+    /* Wait up to timeout_ms for one input byte: the byte (0..255), -1 on
+     * timeout, -2 if the session is gone. NULL: no input while a command
+     * runs (serial console). */
+    int (*poll_input)(cli_session_t *s, int timeout_ms);
     void *ctx;
     const char *origin; /* "serial" or "ssh <ip>" for logs */
     bool remote;        /* network session */
@@ -59,6 +63,10 @@ void cli_serial_start(void);
 
 /* Log level from the setting log.level (call at boot and on change). */
 void cli_apply_log_level(void);
+
+/* Copy every log line into a RAM ring buffer for 'log show' / 'log follow'
+ * (output to the serial console is unchanged). Call first thing at boot. */
+void cli_log_capture_start(void);
 
 #ifdef __cplusplus
 }

@@ -7020,6 +7020,7 @@ void app_main(void)
     /* Runtime configuration first: everything below reads it (pins, network,
      * PTP ports). Then the boot-button factory reset, before the button pin
      * is used for anything else. */
+    cli_log_capture_start(); /* log lines also into RAM for 'log show/follow' */
     settings_init();
     settings_boot_button_check();
     cli_apply_log_level(); /* log.level, default error: a quiet console */
