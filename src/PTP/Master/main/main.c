@@ -128,6 +128,7 @@
 #include "gnss_module.h" /* TAU1201 or LG290P configurator (Kconfig) */
 #include "settings.h"     /* runtime configuration (NVS), CFG_I / CFG_S */
 #include "cli.h"          /* command line (cli.c, cli_cmds.h, cli_ssh.c) */
+#include "cli_ssh.h"      /* SSH keys for the web settings page */
 #include "mac_hostname.h" /* deterministic MAC -> hostname (components/mac_hostname) */
 
 /* ═════════════════════════════════════════════════════════════════════════
@@ -7262,11 +7263,13 @@ void app_main(void)
 
     /* Optional: also kick off DHCP-fallback watcher so it runs in background
      * once link comes up. The IP event handler already handles this. */
+    /* SSH before the web server: the web settings page manages its keys */
+    cli_cmds_register();
+    cli_ssh_start();
+
     web_server_start();
     settings_net_guard_start(); /* roll back untested network settings if nobody reaches us */
 
-    /* Command line: serial console (no login) and SSH (admin login) */
-    cli_cmds_register();
-    cli_ssh_start();
+    /* Serial console last: every command is registered by now */
     cli_serial_start();
 }

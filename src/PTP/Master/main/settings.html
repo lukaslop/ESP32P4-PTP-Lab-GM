@@ -51,6 +51,12 @@
   input.bad { border-color:var(--err); }
   .switch { display:inline-flex; align-items:center; gap:10px; cursor:pointer; padding-top:5px; font-size:13px; color:var(--text-dim); }
   .switch input { width:18px; height:18px; accent-color:var(--accent); }
+  textarea { background:var(--bg-0); color:var(--text); border:1px solid var(--line); border-radius:8px;
+             padding:7px 10px; font-family:var(--mono); font-size:12px; width:100%; max-width:640px; resize:vertical; }
+  .keyrow { display:flex; gap:10px; align-items:center; font-family:var(--mono); font-size:12px; padding:4px 0;
+            border-bottom:1px dashed var(--line-soft); flex-wrap:wrap; }
+  .keyrow .fp { color:var(--text-dim); word-break:break-all; }
+  .keyrow button { padding:3px 10px; font-size:12px; }
   .tzrow { display:flex; gap:8px; flex-wrap:wrap; max-width:420px; }
   .tzrow select { flex:1 1 180px; }
   .bar { position:sticky; bottom:0; display:flex; gap:10px; flex-wrap:wrap; align-items:center; padding:14px 0;
@@ -79,6 +85,20 @@
   <div class="banner warn" id="guard"></div>
   <div class="banner" id="msg"></div>
   <div id="groups"></div>
+
+  <div class="card" id="sshcard">
+    <h2>SSH access</h2>
+    <div class="row"><label class="name">Server</label>
+      <div class="ctl"><div id="sshinfo" class="help">&hellip;</div></div></div>
+    <div class="row"><label class="name">Authorized keys<span class="key">ssh keys</span></label>
+      <div class="ctl">
+        <div id="sshkeys"></div>
+        <textarea id="sshnew" rows="3" spellcheck="false" placeholder="ssh-ed25519 AAAA... you@host   (contents of ~/.ssh/id_ed25519.pub)"></textarea>
+        <div><button id="sshadd">Add key</button></div>
+        <div class="help">Ed25519 or ECDSA keys, for the admin user. Password login is switched with
+          <span class="key" style="display:inline">ssh.password_auth</span> under System.</div>
+      </div></div>
+  </div>
 
   <div class="bar">
     <button class="primary" id="save" disabled>Save</button>
@@ -375,6 +395,40 @@ $("export").onclick = () => { location.href = "/api/settings/export"; };
 $("import").onclick = () => $("importfile").click();
 $("importfile").onchange = e => { if (e.target.files[0]) doImport(e.target.files[0]); e.target.value = ""; };
 window.addEventListener("beforeunload", e => { if (!$("save").disabled) { e.preventDefault(); e.returnValue = ""; } });
+/* ── SSH keys (/api/ssh) ── */
+function renderSsh(j) {
+  $("sshinfo").innerHTML = (j.running ? `port ${j.port}, host key <span class="key" style="display:inline">${esc(j.host_key)}</span>`
+                                      : (j.enabled ? "not running (see log)" : "disabled (ssh.enable)"))
+    + `<br>login as <b>${esc(j.user || "-")}</b> with a public key` + (j.password_auth ? " or the admin password" : " only");
+  const box = $("sshkeys");
+  box.innerHTML = j.keys.length ? "" : '<div class="help">no authorized keys</div>';
+  j.keys.forEach((k, i) => {
+    const r = document.createElement("div");
+    r.className = "keyrow";
+    r.innerHTML = `<span>${esc(k.type)}</span><span class="fp">${esc(k.fingerprint)}</span><span>${esc(k.comment)}</span>`;
+    const b = document.createElement("button");
+    b.className = "danger"; b.textContent = "Remove";
+    b.onclick = async () => {
+      if (!confirm(`Remove key ${k.comment || k.fingerprint}?`)) return;
+      try { renderSsh(await api("POST", "/api/ssh/keys", { delete: i + 1 })); show("msg", "ok", "Key removed."); }
+      catch (e) { show("msg", "err", "Not removed: " + esc(e.message)); }
+    };
+    r.appendChild(b);
+    box.appendChild(r);
+  });
+  $("sshadd").disabled = j.keys.length >= j.max_keys;
+}
+$("sshadd").onclick = async () => {
+  const line = $("sshnew").value.trim();
+  if (!line) return;
+  try {
+    renderSsh(await api("POST", "/api/ssh/keys", { add: line }));
+    $("sshnew").value = "";
+    show("msg", "ok", "Key added.");
+  } catch (e) { show("msg", "err", "Key not added: " + esc(e.message)); }
+};
+api("GET", "/api/ssh").then(renderSsh).catch(e => { $("sshinfo").textContent = "unavailable: " + e.message; });
+
 load().catch(e => show("msg", "err", "Could not load settings: " + esc(e.message)));
 </script>
 </body>

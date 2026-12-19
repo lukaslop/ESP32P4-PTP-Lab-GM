@@ -13,6 +13,7 @@
 #define CLI_SSH_H
 
 #include "cli.h"
+#include "esp_err.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -22,8 +23,15 @@ extern "C" {
  * is initialised. */
 void cli_ssh_start(void);
 
-/* "ssh" command: host key fingerprint, active sessions. */
+/* "ssh" command: host key, login methods, sessions, key management. */
 int cmd_ssh(cli_session_t *s, int argc, char **argv);
+
+/* Authorized public keys (also used by the web settings page). */
+int cli_ssh_key_count(void);
+esp_err_t cli_ssh_key_add(const char *line, char *err, size_t errlen);
+esp_err_t cli_ssh_key_del(int idx, char *err, size_t errlen); /* 1-based */
+/* {"enabled","running","port","host_key","password_auth","user","keys":[...]} */
+size_t cli_ssh_json(char *out, size_t n);
 
 #ifdef __cplusplus
 }

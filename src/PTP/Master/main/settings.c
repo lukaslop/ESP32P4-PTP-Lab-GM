@@ -563,6 +563,12 @@ static bool validate_all(const int32_t *iv, char *const *sv, char *err, size_t e
                 return false;
             }
     }
+    extern int cli_ssh_key_count(void);
+    if (!iv[CFG_SSH_PWAUTH] && cli_ssh_key_count() == 0)
+    {
+        snprintf(err, errlen, "ssh.password_auth: add an SSH public key before turning password login off");
+        return false;
+    }
     if (iv[CFG_DISP_EN] && (iv[CFG_PIN_SDA] < 0 || iv[CFG_PIN_SCL] < 0))
     {
         snprintf(err, errlen, "display.enable needs pin.i2c_sda and pin.i2c_scl");
@@ -1102,6 +1108,40 @@ bool settings_auth_configured(void)
     bool r = (s_st_s[CFG_AUTH_PASS] && s_st_s[CFG_AUTH_PASS][0]) || k_build_cred[0];
     xSemaphoreGive(s_mtx);
     return r;
+}
+
+static int b64_val(char c)
+{
+    const char *p = strchr(k_b64, c);
+    return (c && p) ? (int)(p - k_b64) : -1;
+}
+
+void settings_auth_user(char *out, size_t n)
+{
+    out[0] = '\0';
+    xSemaphoreTake(s_mtx, portMAX_DELAY);
+    const char *b64 = (s_st_s[CFG_AUTH_PASS] && s_st_s[CFG_AUTH_PASS][0]) ? s_st_s[CFG_AUTH_PASS] : k_build_cred;
+    size_t o = 0;
+    uint32_t acc = 0;
+    int bits = 0;
+    for (const char *p = b64; *p && *p != '=' && o + 1 < n; p++)
+    {
+        int v = b64_val(*p);
+        if (v < 0)
+            break;
+        acc = (acc << 6) | (uint32_t)v;
+        bits += 6;
+        if (bits >= 8)
+        {
+            bits -= 8;
+            char c = (char)((acc >> bits) & 0xff);
+            if (c == ':')
+                break;
+            out[o++] = c;
+        }
+    }
+    out[o] = '\0';
+    xSemaphoreGive(s_mtx);
 }
 
 bool settings_auth_check_userpass(const char *user, size_t ulen, const char *pass, size_t plen)

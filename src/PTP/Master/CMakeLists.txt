@@ -16,5 +16,9 @@ project(PTP_Master)
 # which is a keyword in C23 (the IDF 6 default): build it as C17.
 idf_component_get_property(wolfssl_lib wolfssl__wolfssl COMPONENT_LIB)
 target_compile_options(${wolfssl_lib} PRIVATE -std=gnu17)
+# Client keys for SSH public key login: Ed25519 (needs streaming verify in
+# wolfSSH) and ECDSA P-384/P-521 on top of the component's P-256. PUBLIC so
+# wolfSSH and main see the same wolfSSL configuration.
+target_compile_definitions(${wolfssl_lib} PUBLIC WOLFSSL_ED25519_STREAMING_VERIFY HAVE_ECC384 HAVE_ECC521)
 idf_component_get_property(wolfssh_lib wolfssl__wolfssh COMPONENT_LIB)
 target_compile_options(${wolfssh_lib} PRIVATE -std=gnu17)

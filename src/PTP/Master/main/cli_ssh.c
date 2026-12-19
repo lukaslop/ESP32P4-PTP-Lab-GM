@@ -20,7 +20,14 @@
 #include <wolfssl/wolfcrypt/sha256.h>
 #include <wolfssl/wolfcrypt/hash.h>
 #include <wolfssl/wolfcrypt/asn_public.h>
+#include <wolfssl/wolfcrypt/coding.h>
 #include <wolfssh/ssh.h>
+#include "freertos/semphr.h"
+
+/* Client key types for public key login (see CMakeLists.txt) */
+#if !defined(HAVE_ED25519) || !defined(WOLFSSL_ED25519_STREAMING_VERIFY)
+#error "wolfSSL without Ed25519 streaming verify: SSH Ed25519 client keys would not work"
+#endif
 
 static const char *TAG = "SSH";
 
@@ -32,6 +39,8 @@ static const char *TAG = "SSH";
 #define SSH_MAX_AUTH_FAILS 3
 #define SSH_LINE_MAX 384
 #define SSH_HIST 8
+#define SSH_MAX_KEYS 8
+#define SSH_KEY_BLOB_MAX 192
 
 static WOLFSSH_CTX *s_ctx;
 static char s_fingerprint[64] = "-";
@@ -143,6 +152,248 @@ static int hostkey_get(uint8_t *der, size_t cap)
     return n;
 }
 
+/* ── Authorized public keys ─────────────────────────────────────────────── *
+ * authorized_keys lines ("type base64 [comment]", no options), kept in NVS
+ * ssh/authkeys as text. Ed25519 and ECDSA P-256/384/521; this wolfSSH build
+ * has no RSA. */
+typedef struct
+{
+    char type[24];
+    uint8_t blob[SSH_KEY_BLOB_MAX];
+    uint16_t blob_len;
+    char comment[48];
+    char fp[52]; /* SHA256:... */
+} ssh_key_t;
+
+static ssh_key_t s_keys[SSH_MAX_KEYS];
+static int s_nkeys;
+static SemaphoreHandle_t s_key_mtx;
+
+static const char *const k_key_types[] = {"ssh-ed25519", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384",
+                                          "ecdsa-sha2-nistp521"};
+
+static void blob_fingerprint(const uint8_t *blob, size_t len, char *out, size_t n)
+{
+    uint8_t hash[32];
+    snprintf(out, n, "SHA256:?");
+    if (wc_Sha256Hash(blob, len, hash) == 0 && n > 8)
+    {
+        strcpy(out, "SHA256:");
+        b64_nopad(hash, sizeof(hash), out + 7, n - 7);
+    }
+}
+
+static bool parse_key_line(const char *line, ssh_key_t *k, char *err, size_t errlen)
+{
+    char buf[512];
+    snprintf(buf, sizeof(buf), "%s", line);
+    char *save = NULL;
+    char *type = strtok_r(buf, " \t\r\n", &save);
+    char *b64 = strtok_r(NULL, " \t\r\n", &save);
+    char *comment = strtok_r(NULL, "\r\n", &save);
+    if (!type || !b64)
+    {
+        snprintf(err, errlen, "expected \"<type> <base64> [comment]\" (one line of authorized_keys / id_*.pub)");
+        return false;
+    }
+    if (!strncmp(type, "ssh-rsa", 7) || !strncmp(type, "rsa-", 4))
+    {
+        snprintf(err, errlen, "RSA keys are not supported here; use an Ed25519 or ECDSA key (ssh-keygen -t ed25519)");
+        return false;
+    }
+    bool known = false;
+    for (size_t i = 0; i < sizeof(k_key_types) / sizeof(k_key_types[0]); i++)
+        known |= !strcmp(type, k_key_types[i]);
+    if (!known)
+    {
+        snprintf(err, errlen, "unsupported key type '%s' (ssh-ed25519, ecdsa-sha2-nistp256/384/521)", type);
+        return false;
+    }
+    memset(k, 0, sizeof(*k));
+    word32 bl = sizeof(k->blob);
+    if (Base64_Decode((const byte *)b64, strlen(b64), k->blob, &bl) != 0 || bl < 4)
+    {
+        snprintf(err, errlen, "key data is not valid base64");
+        return false;
+    }
+    /* the blob starts with its own type name, which must match */
+    uint32_t tl = (uint32_t)k->blob[0] << 24 | k->blob[1] << 16 | k->blob[2] << 8 | k->blob[3];
+    if (tl != strlen(type) || 4 + tl > bl || memcmp(k->blob + 4, type, tl))
+    {
+        snprintf(err, errlen, "key data does not match its type '%s'", type);
+        return false;
+    }
+    k->blob_len = bl;
+    snprintf(k->type, sizeof(k->type), "%s", type);
+    if (comment)
+    {
+        while (*comment == ' ' || *comment == '\t')
+            comment++;
+        size_t o = 0;
+        for (const char *c = comment; *c && o < sizeof(k->comment) - 1; c++)
+            if (*c >= 0x20 && *c < 0x7f && *c != '"' && *c != '\\')
+                k->comment[o++] = *c;
+    }
+    blob_fingerprint(k->blob, k->blob_len, k->fp, sizeof(k->fp));
+    return true;
+}
+
+static void keys_save(void) /* s_key_mtx held */
+{
+    size_t cap = SSH_MAX_KEYS * 360 + 1, o = 0;
+    char *txt = malloc(cap);
+    if (!txt)
+        return;
+    txt[0] = '\0';
+    for (int i = 0; i < s_nkeys; i++)
+    {
+        char b64[300];
+        word32 bl = sizeof(b64);
+        if (Base64_Encode_NoNl(s_keys[i].blob, s_keys[i].blob_len, (byte *)b64, &bl) != 0)
+            continue;
+        b64[bl] = '\0';
+        o += snprintf(txt + o, cap - o, "%s %s %s\n", s_keys[i].type, b64, s_keys[i].comment);
+    }
+    nvs_handle_t h;
+    if (nvs_open("ssh", NVS_READWRITE, &h) == ESP_OK)
+    {
+        if (s_nkeys)
+            nvs_set_str(h, "authkeys", txt);
+        else
+            nvs_erase_key(h, "authkeys");
+        nvs_commit(h);
+        nvs_close(h);
+    }
+    free(txt);
+}
+
+static void keys_load(void)
+{
+    if (!s_key_mtx)
+        s_key_mtx = xSemaphoreCreateMutex();
+    nvs_handle_t h;
+    size_t len = 0;
+    if (nvs_open("ssh", NVS_READONLY, &h) != ESP_OK)
+        return;
+    if (nvs_get_str(h, "authkeys", NULL, &len) == ESP_OK && len > 1)
+    {
+        char *txt = malloc(len);
+        if (txt && nvs_get_str(h, "authkeys", txt, &len) == ESP_OK)
+        {
+            char *save = NULL, err[128];
+            for (char *l = strtok_r(txt, "\n", &save); l && s_nkeys < SSH_MAX_KEYS; l = strtok_r(NULL, "\n", &save))
+                if (parse_key_line(l, &s_keys[s_nkeys], err, sizeof(err)))
+                    s_nkeys++;
+                else
+                    ESP_LOGE(TAG, "stored key ignored: %s", err);
+        }
+        free(txt);
+    }
+    nvs_close(h);
+}
+
+int cli_ssh_key_count(void)
+{
+    return s_nkeys;
+}
+
+esp_err_t cli_ssh_key_add(const char *line, char *err, size_t errlen)
+{
+    ssh_key_t k;
+    if (!parse_key_line(line, &k, err, errlen))
+        return ESP_ERR_INVALID_ARG;
+    esp_err_t r = ESP_OK;
+    xSemaphoreTake(s_key_mtx, portMAX_DELAY);
+    for (int i = 0; i < s_nkeys; i++)
+        if (s_keys[i].blob_len == k.blob_len && !memcmp(s_keys[i].blob, k.blob, k.blob_len))
+        {
+            snprintf(err, errlen, "this key is already authorized (#%d)", i + 1);
+            r = ESP_ERR_INVALID_STATE;
+        }
+    if (r == ESP_OK && s_nkeys >= SSH_MAX_KEYS)
+    {
+        snprintf(err, errlen, "at most %d keys", SSH_MAX_KEYS);
+        r = ESP_ERR_NO_MEM;
+    }
+    if (r == ESP_OK)
+    {
+        s_keys[s_nkeys++] = k;
+        keys_save();
+        ESP_LOGW(TAG, "authorized key added: %s %s %s", k.type, k.fp, k.comment);
+    }
+    xSemaphoreGive(s_key_mtx);
+    return r;
+}
+
+esp_err_t cli_ssh_key_del(int idx, char *err, size_t errlen) /* 1-based */
+{
+    esp_err_t r = ESP_OK;
+    xSemaphoreTake(s_key_mtx, portMAX_DELAY);
+    if (idx < 1 || idx > s_nkeys)
+    {
+        snprintf(err, errlen, "no key #%d", idx);
+        r = ESP_ERR_NOT_FOUND;
+    }
+    else if (s_nkeys == 1 && !CFG_I(SSH_PWAUTH))
+    {
+        snprintf(err, errlen, "this is the last key and password login is off (ssh.password_auth): "
+                              "turn password login on first");
+        r = ESP_ERR_INVALID_STATE;
+    }
+    else
+    {
+        ESP_LOGW(TAG, "authorized key removed: %s %s", s_keys[idx - 1].fp, s_keys[idx - 1].comment);
+        memmove(&s_keys[idx - 1], &s_keys[idx], (s_nkeys - idx) * sizeof(ssh_key_t));
+        s_nkeys--;
+        keys_save();
+    }
+    xSemaphoreGive(s_key_mtx);
+    return r;
+}
+
+static bool key_authorized(const uint8_t *blob, size_t len)
+{
+    bool ok = false;
+    xSemaphoreTake(s_key_mtx, portMAX_DELAY);
+    for (int i = 0; i < s_nkeys && !ok; i++)
+        ok = s_keys[i].blob_len == len && !memcmp(s_keys[i].blob, blob, len);
+    xSemaphoreGive(s_key_mtx);
+    return ok;
+}
+
+static void json_str(char *out, size_t n, size_t *o, const char *str)
+{
+    *o += snprintf(out + *o, *o < n ? n - *o : 0, "\"");
+    for (const char *c = str; *c; c++)
+        if (*c >= 0x20 && *c != '"' && *c != '\\')
+            *o += snprintf(out + *o, *o < n ? n - *o : 0, "%c", *c);
+    *o += snprintf(out + *o, *o < n ? n - *o : 0, "\"");
+}
+
+size_t cli_ssh_json(char *out, size_t n)
+{
+    char user[64];
+    settings_auth_user(user, sizeof(user));
+    size_t o = 0;
+    o += snprintf(out + o, n - o, "{\"enabled\":%s,\"running\":%s,\"port\":%d,\"host_key\":",
+                  CFG_I(SSH_EN) ? "true" : "false", s_ctx ? "true" : "false", SSH_PORT);
+    json_str(out, n, &o, s_fingerprint);
+    o += snprintf(out + o, o < n ? n - o : 0, ",\"password_auth\":%s,\"user\":", CFG_I(SSH_PWAUTH) ? "true" : "false");
+    json_str(out, n, &o, user);
+    o += snprintf(out + o, o < n ? n - o : 0, ",\"max_keys\":%d,\"keys\":[", SSH_MAX_KEYS);
+    xSemaphoreTake(s_key_mtx, portMAX_DELAY);
+    for (int i = 0; i < s_nkeys; i++)
+    {
+        o += snprintf(out + o, o < n ? n - o : 0, "%s{\"type\":\"%s\",\"fingerprint\":\"%s\",\"comment\":", i ? "," : "",
+                      s_keys[i].type, s_keys[i].fp);
+        json_str(out, n, &o, s_keys[i].comment);
+        o += snprintf(out + o, o < n ? n - o : 0, "}");
+    }
+    xSemaphoreGive(s_key_mtx);
+    o += snprintf(out + o, o < n ? n - o : 0, "]}");
+    return o;
+}
+
 /* ── Output ─────────────────────────────────────────────────────────────── */
 static void ssh_write(cli_session_t *cs, const char *data, size_t len)
 {
@@ -173,15 +424,45 @@ static void ssh_write(cli_session_t *cs, const char *data, size_t len)
 }
 
 /* ── Authentication ─────────────────────────────────────────────────────── */
+static bool user_ok(const WS_UserAuthData *d)
+{
+    char user[64];
+    settings_auth_user(user, sizeof(user));
+    return user[0] && d->usernameSz == strlen(user) && !memcmp(d->username, user, d->usernameSz);
+}
+
+/* Offered login methods: public keys always, passwords per ssh.password_auth */
+static int ssh_auth_types(WOLFSSH *ssh, void *ctx)
+{
+    return WOLFSSH_USERAUTH_PUBLICKEY | (CFG_I(SSH_PWAUTH) ? WOLFSSH_USERAUTH_PASSWORD : 0);
+}
+
 static int ssh_userauth(byte type, WS_UserAuthData *d, void *ctx)
 {
     ssh_sess_t *s = ctx;
-    if (!s || type != WOLFSSH_USERAUTH_PASSWORD)
-        return WOLFSSH_USERAUTH_FAILURE; /* only passwords: the client falls back */
+    if (!s)
+        return WOLFSSH_USERAUTH_FAILURE;
+    if (type == WOLFSSH_USERAUTH_PUBLICKEY)
+    {
+        /* Called once to ask whether the key is acceptable and once more with
+         * the signature; wolfSSH verifies the signature after we accept. */
+        if (!user_ok(d) || !key_authorized(d->sf.publicKey.publicKey, d->sf.publicKey.publicKeySz))
+            return WOLFSSH_USERAUTH_INVALID_PUBLICKEY;
+        if (d->sf.publicKey.hasSignature)
+        {
+            char fp[52];
+            blob_fingerprint(d->sf.publicKey.publicKey, d->sf.publicKey.publicKeySz, fp, sizeof(fp));
+            ESP_LOGW(TAG, "%s: login as %.*s with key %s", s->peer, (int)d->usernameSz, (const char *)d->username, fp);
+            settings_net_confirm();
+        }
+        return WOLFSSH_USERAUTH_SUCCESS;
+    }
+    if (type != WOLFSSH_USERAUTH_PASSWORD || !CFG_I(SSH_PWAUTH))
+        return WOLFSSH_USERAUTH_FAILURE;
     if (settings_auth_check_userpass((const char *)d->username, d->usernameSz,
                                      (const char *)d->sf.password.password, d->sf.password.passwordSz))
     {
-        ESP_LOGW(TAG, "%s: login as %.*s", s->peer, (int)d->usernameSz, (const char *)d->username);
+        ESP_LOGW(TAG, "%s: login as %.*s with password", s->peer, (int)d->usernameSz, (const char *)d->username);
         settings_net_confirm(); /* someone reached us: keep new network settings */
         return WOLFSSH_USERAUTH_SUCCESS;
     }
@@ -458,6 +739,7 @@ static void listen_task(void *arg)
 
 void cli_ssh_start(void)
 {
+    keys_load(); /* also with SSH off: keys stay manageable */
     if (!CFG_I(SSH_EN))
     {
         ESP_LOGI(TAG, "SSH CLI disabled (ssh.enable)");
@@ -472,6 +754,7 @@ void cli_ssh_start(void)
     if (!s_ctx)
         return;
     wolfSSH_SetUserAuth(s_ctx, ssh_userauth);
+    wolfSSH_SetUserAuthTypes(s_ctx, ssh_auth_types);
 
     uint8_t *der = malloc(256);
     int n = der ? hostkey_get(der, 256) : -1;
@@ -490,21 +773,66 @@ void cli_ssh_start(void)
 
 int cmd_ssh(cli_session_t *s, int argc, char **argv)
 {
-    if (!s_ctx)
+    char err[160];
+    const char *sub = argc > 1 ? argv[1] : "";
+    if (!strcmp(sub, "keys"))
     {
-        cli_printf(s, "SSH is %s\n", CFG_I(SSH_EN) ? "not running (see log)" : "disabled (config set ssh.enable true)");
+        xSemaphoreTake(s_key_mtx, portMAX_DELAY);
+        for (int i = 0; i < s_nkeys; i++)
+            cli_printf(s, "%d  %-20s %s  %s\n", i + 1, s_keys[i].type, s_keys[i].fp, s_keys[i].comment);
+        int n = s_nkeys;
+        xSemaphoreGive(s_key_mtx);
+        if (!n)
+            cli_printf(s, "no authorized keys (ssh key add <line of id_ed25519.pub>)\n");
         return 0;
     }
-    cli_printf(s, "port %d, host key ECDSA P-256 %s\n", SSH_PORT, s_fingerprint);
+    if (!strcmp(sub, "key") && argc >= 4 && !strcmp(argv[2], "add"))
+    {
+        /* the line was split at spaces: join it again */
+        char line[512] = "";
+        for (int a = 3; a < argc; a++)
+        {
+            strncat(line, argv[a], sizeof(line) - strlen(line) - 2);
+            strcat(line, " ");
+        }
+        if (cli_ssh_key_add(line, err, sizeof(err)) != ESP_OK)
+        {
+            cli_printf(s, "not added: %s\n", err);
+            return 1;
+        }
+        cli_printf(s, "key added (%d of %d)\n", s_nkeys, SSH_MAX_KEYS);
+        return 0;
+    }
+    if (!strcmp(sub, "key") && argc == 4 && (!strcmp(argv[2], "del") || !strcmp(argv[2], "delete")))
+    {
+        if (cli_ssh_key_del(atoi(argv[3]), err, sizeof(err)) != ESP_OK)
+        {
+            cli_printf(s, "not removed: %s\n", err);
+            return 1;
+        }
+        cli_printf(s, "key removed\n");
+        return 0;
+    }
+    if (*sub)
+    {
+        cli_printf(s, "usage: ssh | ssh keys | ssh key add <type> <base64> [comment] | ssh key del <n>\n");
+        return 1;
+    }
+
+    char user[64];
+    settings_auth_user(user, sizeof(user));
+    if (!s_ctx)
+        cli_printf(s, "SSH is %s\n", CFG_I(SSH_EN) ? "not running (see log)" : "disabled (config set ssh.enable true)");
+    else
+        cli_printf(s, "port %d, host key ECDSA P-256 %s\n", SSH_PORT, s_fingerprint);
+    cli_printf(s, "login      user %s, public key%s, %d authorized key(s)\n", user[0] ? user : "-",
+               CFG_I(SSH_PWAUTH) ? " or password" : " only", s_nkeys);
     char peers[SSH_MAX_SESSIONS][20];
     portENTER_CRITICAL(&s_peer_lock);
     memcpy(peers, s_peers, sizeof(peers));
     portEXIT_CRITICAL(&s_peer_lock);
-    int n = 0;
     for (int i = 0; i < SSH_MAX_SESSIONS; i++)
         if (peers[i][0])
-            cli_printf(s, "session    %s\n", peers[i]), n++;
-    if (!n)
-        cli_printf(s, "no sessions\n");
+            cli_printf(s, "session    %s\n", peers[i]);
     return 0;
 }

@@ -94,6 +94,8 @@ typedef enum
       0, "system", "Console log level", "Messages on the serial console. error: only problems.")                \
     X(SSH_EN, "ssh.enable", "s_en", ST_BOOL, 1, NULL, 0, 1, NULL, SF_REBOOT, "system", "SSH CLI",                   \
       "Command line over SSH (port 22), same login as the web settings and OTA.")                                  \
+    X(SSH_PWAUTH, "ssh.password_auth", "s_pw", ST_BOOL, 1, NULL, 0, 1, NULL, 0, "system", "SSH password login",   \
+      "Off: only the authorized public keys (SSH section below) can log in. Needs at least one key.")              \
     X(PIN_GNSS_RX, "pin.gnss_rx", "g_rx", ST_GPIO, CONFIG_PTP_GNSS_RX_GPIO, NULL, 0, 0, NULL, SF_REBOOT, "pins",    \
       "GNSS RX (module TX)", NULL)                                                                                 \
     X(PIN_GNSS_TX, "pin.gnss_tx", "g_tx", ST_GPIO, CONFIG_PTP_GNSS_TX_GPIO, NULL, 0, 0, NULL, SF_REBOOT, "pins",    \
@@ -232,6 +234,9 @@ int settings_parse_flat_json(char *buf, const char **keys, const char **vals, in
  * build-time one from password.txt. */
 bool settings_auth_check(const char *b64);
 bool settings_auth_configured(void); /* false: no credential at all */
+/* Admin user name (user part of the credential in force, "admin" by
+ * default); "" if no credential exists. */
+void settings_auth_user(char *out, size_t n);
 /* Same check for a user name and password (SSH). */
 bool settings_auth_check_userpass(const char *user, size_t ulen, const char *pass, size_t plen);
 

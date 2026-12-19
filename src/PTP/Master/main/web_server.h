@@ -1385,6 +1385,51 @@ static esp_err_t settings_reset_handler(httpd_req_t *req)
     return httpd_resp_sendstr(req, out);
 }
 
+/* ----------------------------------------------------------------------------
+ *  SSH (cli_ssh.c)
+ *
+ *  GET  /api/ssh        -> host key fingerprint, login methods, authorized keys
+ *  POST /api/ssh/keys   -> {"add":"<authorized_keys line>"} or {"delete":<n>}
+ *                          (1-based), admin auth, application/json
+ * --------------------------------------------------------------------------- */
+static esp_err_t ssh_get_handler(httpd_req_t *req)
+{
+    return settings_send_json(req, cli_ssh_json, NULL);
+}
+
+static esp_err_t ssh_keys_post_handler(httpd_req_t *req)
+{
+    char ct[64] = {0};
+    if (httpd_req_get_hdr_value_str(req, "Content-Type", ct, sizeof(ct)) != ESP_OK ||
+        strncasecmp(ct, "application/json", 16) != 0)
+        return settings_json_error(req, "415 Unsupported Media Type", "Content-Type must be application/json");
+    if (ota_check_basic_auth(req) != ESP_OK)
+        return ESP_FAIL;
+    if (req->content_len <= 0 || req->content_len > 1024)
+        return settings_json_error(req, "400 Bad Request", "body missing or too large");
+    char body[1025];
+    int got = 0;
+    while (got < req->content_len)
+    {
+        int r = httpd_req_recv(req, body + got, req->content_len - got);
+        if (r <= 0)
+            return ESP_FAIL;
+        got += r;
+    }
+    body[got] = '\0';
+    const char *keys[4], *vals[4];
+    int n = settings_parse_flat_json(body, keys, vals, 4);
+    char err[160] = "expected {\"add\":\"<key line>\"} or {\"delete\":<n>}";
+    esp_err_t e = ESP_ERR_INVALID_ARG;
+    if (n == 1 && !strcmp(keys[0], "add"))
+        e = cli_ssh_key_add(vals[0], err, sizeof(err));
+    else if (n == 1 && !strcmp(keys[0], "delete"))
+        e = cli_ssh_key_del(atoi(vals[0]), err, sizeof(err));
+    if (e != ESP_OK)
+        return settings_json_error(req, "400 Bad Request", err);
+    return settings_send_json(req, cli_ssh_json, NULL);
+}
+
 static esp_err_t reboot_handler(httpd_req_t *req)
 {
     if (ota_check_basic_auth(req) != ESP_OK)
@@ -1521,6 +1566,10 @@ static httpd_handle_t web_server_start(void)
     httpd_register_uri_handler(server, &uri_settings_post);
     httpd_register_uri_handler(server, &uri_settings_reset);
     httpd_register_uri_handler(server, &uri_settings_export);
+    static const httpd_uri_t uri_ssh_get = {.uri = "/api/ssh", .method = HTTP_GET, .handler = ssh_get_handler};
+    static const httpd_uri_t uri_ssh_keys = {.uri = "/api/ssh/keys", .method = HTTP_POST, .handler = ssh_keys_post_handler};
+    httpd_register_uri_handler(server, &uri_ssh_get);
+    httpd_register_uri_handler(server, &uri_ssh_keys);
     httpd_register_uri_handler(server, &uri_ota_page);
     httpd_register_uri_handler(server, &uri_ota_info);
     httpd_register_uri_handler(server, &uri_ota_upload);
