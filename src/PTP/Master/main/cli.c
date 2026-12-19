@@ -168,7 +168,7 @@ static void print_usage(cli_session_t *s, const cli_cmd_t *c)
 }
 
 /* Overview order; commands not listed here follow at the end. */
-static const char *const k_help_order[] = {"status", "gnss", "ptp", "holdover", "net", "sys", "config", "ssh",
+static const char *const k_help_order[] = {"status", "gnss", "ptp", "holdover", "net", "acl", "sys", "config", "ssh",
                                            "log",    "reboot", "help", "exit"};
 
 static bool help_listed(const char *name)
@@ -227,7 +227,7 @@ static void print_setting(cli_session_t *s, int i, bool verbose)
 
 /* The SSH client's address (origin "ssh <ip>") for the ACL lockout check;
  * NULL on the serial console. */
-static const struct sockaddr *cli_peer_sa(cli_session_t *s, struct sockaddr_storage *ssp)
+const struct sockaddr *cli_peer_sa(cli_session_t *s, struct sockaddr_storage *ssp)
 {
     struct sockaddr_storage *const ss_ = ssp;
 #define ss (*ss_)

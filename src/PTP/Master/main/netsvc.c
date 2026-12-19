@@ -13,6 +13,8 @@
 #include "lwip/ip6_addr.h"
 #include "lwip/inet.h"
 #include "access.h"
+#include "lwip/tcpip.h"
+#include "lwip/priv/nd6_priv.h"
 
 static const char *TAG = "NET6";
 
@@ -113,6 +115,32 @@ int netsvc_ipv6_addrs(esp_netif_t *netif, char out[][48], int max)
         ip6addr_ntoa_r(&la, out[k], 48);
         k++;
     }
+    return k;
+}
+
+int netsvc_ipv6_gateways(char out[][96], int max)
+{
+    int k = 0;
+    char a[48];
+    if (s_static_gw && k < max)
+    {
+        ip6addr_ntoa_r(&s_gw6, a, sizeof(a));
+        snprintf(out[k++], 96, "%s (static, net.ipv6_gateway)", a);
+    }
+#if LWIP_TCPIP_CORE_LOCKING
+    LOCK_TCPIP_CORE();
+#endif
+    for (int i = 0; i < LWIP_ND6_NUM_ROUTERS && k < max; i++)
+    {
+        const struct nd6_router_list_entry *r = &default_router_list[i];
+        if (!r->neighbor_entry || !r->invalidation_timer)
+            continue;
+        ip6addr_ntoa_r(&r->neighbor_entry->next_hop_address, a, sizeof(a));
+        snprintf(out[k++], 96, "%s (router advertisement, valid %lu s)", a, (unsigned long)r->invalidation_timer);
+    }
+#if LWIP_TCPIP_CORE_LOCKING
+    UNLOCK_TCPIP_CORE();
+#endif
     return k;
 }
 

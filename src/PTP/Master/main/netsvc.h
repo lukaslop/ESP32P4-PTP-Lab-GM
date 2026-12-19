@@ -23,5 +23,8 @@ void netsvc_mdns_start(const char *hostname);
 void netsvc_ipv6_link_up(esp_netif_t *netif);
 /* Current IPv6 addresses as text; returns the count. */
 int netsvc_ipv6_addrs(esp_netif_t *netif, char out[][48], int max);
+/* IPv6 default gateway(s) in use, as text ("fe80::1 (static)", "fe80::1
+ * (router advertisement, 1795 s)"); returns the count. */
+int netsvc_ipv6_gateways(char out[][96], int max);
 
 #endif /* NETSVC_H */

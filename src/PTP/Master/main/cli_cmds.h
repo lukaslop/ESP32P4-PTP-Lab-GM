@@ -194,8 +194,223 @@ static int cmd_ptp(cli_session_t *s, int argc, char **argv)
     return 0;
 }
 
+/* ── list-valued settings (net.routes, acl.allow, acl.deny) ──────────────── */
+#define LIST_MAX 16
+typedef struct
+{
+    char buf[256];
+    char *it[LIST_MAX];
+    int n;
+} cli_list_t;
+
+static void list_split(cli_list_t *l, const char *text)
+{
+    snprintf(l->buf, sizeof(l->buf), "%s", text ? text : "");
+    l->n = 0;
+    char *save = NULL;
+    for (char *t = strtok_r(l->buf, ",;\n", &save); t && l->n < LIST_MAX; t = strtok_r(NULL, ",;\n", &save))
+    {
+        while (*t == ' ' || *t == '\t')
+            t++;
+        char *e = t + strlen(t);
+        while (e > t && (e[-1] == ' ' || e[-1] == '\t'))
+            *--e = '\0';
+        if (*t)
+            l->it[l->n++] = t;
+    }
+}
+
+static void list_join(const cli_list_t *l, char *out, size_t n)
+{
+    size_t o = 0;
+    out[0] = '\0';
+    for (int i = 0; i < l->n && o < n; i++)
+        o += snprintf(out + o, n - o, "%s%s", i ? ", " : "", l->it[i]);
+}
+
+/* first word of an item (the prefix of "<prefix> via <gw>") */
+static bool item_key_eq(const char *item, const char *key)
+{
+    size_t kl = strlen(key);
+    return !strncasecmp(item, key, kl) && (item[kl] == '\0' || item[kl] == ' ');
+}
+
+/* index from "<n>" (1-based) or from a prefix; -1 if not found */
+static int list_find(const cli_list_t *l, const char *arg)
+{
+    char *e;
+    long v = strtol(arg, &e, 10);
+    if (!*e && v >= 1 && v <= l->n)
+        return (int)v - 1;
+    for (int i = 0; i < l->n; i++)
+        if (item_key_eq(l->it[i], arg))
+            return i;
+    return -1;
+}
+
+static bool list_save(cli_session_t *s, cfg_id_t id, const cli_list_t *l)
+{
+    char val[300], err[200];
+    list_join(l, val, sizeof(val));
+    const char *k = settings_key(id), *v = val;
+    struct sockaddr_storage ss;
+    if (settings_set_batch_from(&k, &v, 1, cli_peer_sa(s, &ss), err, sizeof(err)) != ESP_OK)
+    {
+        cli_printf(s, "not saved: %s\n", err);
+        return false;
+    }
+    ESP_LOGW("CLI", "%s: %s = '%s'", s->origin, k, val);
+    return true;
+}
+
+static void list_print(cli_session_t *s, const char *title, const cli_list_t *l, const char *empty)
+{
+    cli_printf(s, "%s\n", title);
+    if (!l->n)
+        cli_printf(s, "  %s\n", empty);
+    for (int i = 0; i < l->n; i++)
+        cli_printf(s, "  %d  %s\n", i + 1, l->it[i]);
+}
+
+static int cmd_net_route(cli_session_t *s, int argc, char **argv)
+{
+    /* the saved value (a reboot setting: CFG_S is the one in use) */
+    char saved[256];
+    settings_get(CFG_NET_ROUTES, saved, sizeof(saved));
+    cli_list_t l;
+    list_split(&l, saved);
+    const char *sub = argc > 2 ? argv[2] : "list";
+    if (!strcmp(sub, "list") || !strcmp(sub, "show"))
+    {
+        list_print(s, "static routes (net.routes):", &l, "none: everything off-link goes to the default gateway");
+        if (strcmp(saved, CFG_S(NET_ROUTES)))
+        {
+            cli_list_t act;
+            list_split(&act, CFG_S(NET_ROUTES));
+            list_print(s, "in use until the next 'reboot':", &act, "none");
+        }
+        return 0;
+    }
+    if (!strcmp(sub, "add"))
+    {
+        if (argc != 6 || strcasecmp(argv[4], "via"))
+        {
+            cli_printf(s, "usage: net route add <prefix> via <gateway>\n");
+            return 1;
+        }
+        int i = list_find(&l, argv[3]);
+        char item[120];
+        snprintf(item, sizeof(item), "%s via %s", argv[3], argv[5]);
+        if (i >= 0)
+            l.it[i] = item; /* replace the gateway of an existing prefix */
+        else if (l.n < LIST_MAX)
+            l.it[l.n++] = item;
+        else
+        {
+            cli_printf(s, "too many routes\n");
+            return 1;
+        }
+    }
+    else if (!strcmp(sub, "del") || !strcmp(sub, "delete") || !strcmp(sub, "rm"))
+    {
+        int i = argc == 4 ? list_find(&l, argv[3]) : -1;
+        if (i < 0)
+        {
+            cli_printf(s, "usage: net route del <n>|<prefix>  (see 'net route')\n");
+            return 1;
+        }
+        for (int k = i; k < l.n - 1; k++) /* keep the order */
+            l.it[k] = l.it[k + 1];
+        l.n--;
+    }
+    else if (!strcmp(sub, "clear"))
+        l.n = 0;
+    else
+    {
+        cli_printf(s, "usage: net route [list | add <prefix> via <gateway> | del <n>|<prefix> | clear]\n");
+        return 1;
+    }
+    if (!list_save(s, CFG_NET_ROUTES, &l))
+        return 1;
+    list_print(s, "static routes (net.routes):", &l, "none");
+    cli_printf(s, "saved; takes effect after 'reboot'. After the reboot, log in again (SSH or web) within %d "
+                  "minutes, otherwise the previous network settings come back.\n",
+               SETTINGS_NET_GUARD_S / 60);
+    return 0;
+}
+
+static int cmd_acl(cli_session_t *s, int argc, char **argv)
+{
+    cli_list_t al, dl;
+    list_split(&al, CFG_S(ACL_ALLOW));
+    list_split(&dl, CFG_S(ACL_DENY));
+    const char *sub = argc > 1 ? argv[1] : "list";
+    if (!strcmp(sub, "list") || !strcmp(sub, "show"))
+    {
+        list_print(s, "allow (acl.allow):", &al, "empty: every client (minus deny)");
+        list_print(s, "deny (acl.deny):", &dl, "empty");
+        cli_printf(s, "dropped    %" PRIu32 " packets since boot\n", acl_refused());
+        return 0;
+    }
+    bool clear = !strcmp(sub, "clear");
+    bool add = !strcmp(sub, "add");
+    bool del = !strcmp(sub, "del") || !strcmp(sub, "delete") || !strcmp(sub, "rm");
+    if ((!add && !del && !clear) || argc < (clear ? 3 : 4) ||
+        (strcmp(argv[2], "allow") && strcmp(argv[2], "deny")))
+    {
+        cli_printf(s, "usage: acl [list | add allow|deny <prefix>... | del allow|deny <n>|<prefix> | "
+                      "clear allow|deny]\n");
+        return 1;
+    }
+    bool is_allow = !strcmp(argv[2], "allow");
+    cli_list_t *l = is_allow ? &al : &dl;
+    if (clear)
+        l->n = 0;
+    else if (add)
+    {
+        for (int a = 3; a < argc; a++)
+        {
+            if (list_find(l, argv[a]) >= 0 && strspn(argv[a], "0123456789") != strlen(argv[a]))
+            {
+                cli_printf(s, "%s is already in the list\n", argv[a]);
+                continue;
+            }
+            if (l->n >= LIST_MAX)
+            {
+                cli_printf(s, "too many entries\n");
+                return 1;
+            }
+            l->it[l->n++] = argv[a];
+        }
+    }
+    else
+    {
+        int i = list_find(l, argv[3]);
+        if (i < 0)
+        {
+            cli_printf(s, "%s is not in the %s list (see 'acl')\n", argv[3], argv[2]);
+            return 1;
+        }
+        for (int k = i; k < l->n - 1; k++)
+            l->it[k] = l->it[k + 1];
+        l->n--;
+    }
+    if (!list_save(s, is_allow ? CFG_ACL_ALLOW : CFG_ACL_DENY, l))
+        return 1;
+    list_print(s, is_allow ? "allow (acl.allow):" : "deny (acl.deny):", l, "empty");
+    cli_printf(s, "active now.\n");
+    return 0;
+}
+
 static int cmd_net(cli_session_t *s, int argc, char **argv)
 {
+    if (argc > 1 && !strcmp(argv[1], "route"))
+        return cmd_net_route(s, argc, argv);
+    if (argc > 1)
+    {
+        cli_printf(s, "usage: net [route ...]  (see 'help net')\n");
+        return 1;
+    }
     cli_printf(s, "link       %s\n", atomic_load(&g_link_up) ? "up" : "down");
     cli_printf(s, "mac        %02X:%02X:%02X:%02X:%02X:%02X\n", g_src_mac[0], g_src_mac[1], g_src_mac[2],
                g_src_mac[3], g_src_mac[4], g_src_mac[5]);
@@ -211,11 +426,43 @@ static int cmd_net(cli_session_t *s, int argc, char **argv)
         cli_printf(s, "%s %s\n", i ? "          " : "ipv6      ", v6[i]);
     if (!n6)
         cli_printf(s, "ipv6       %s\n", CFG_I(NET_IPV6) == 2 ? "off (net.ipv6)" : "no address yet");
-    cli_printf(s, "mdns       %s\n", CFG_I(NET_MDNS) && g_hostname[0] ? g_hostname : "off");
-    esp_netif_dns_info_t dns = {0};
-    if (g_eth_netif && esp_netif_get_dns_info(g_eth_netif, ESP_NETIF_DNS_MAIN, &dns) == ESP_OK &&
-        dns.ip.u_addr.ip4.addr)
-        cli_printf(s, "dns        " IPSTR "\n", IP2STR(&dns.ip.u_addr.ip4));
+    if (CFG_I(NET_IPV6) != 2)
+    {
+        char gw6[3][96];
+        int ng = netsvc_ipv6_gateways(gw6, 3);
+        for (int i = 0; i < ng; i++)
+            cli_printf(s, "%s %s\n", i ? "          " : "ipv6 gw   ", gw6[i]);
+        if (!ng)
+            cli_printf(s, "ipv6 gw    none (no router advertisement, net.ipv6_gateway empty)\n");
+    }
+    {
+        cli_list_t rl;
+        list_split(&rl, CFG_S(NET_ROUTES));
+        for (int i = 0; i < rl.n; i++)
+            cli_printf(s, "%s %s\n", i ? "          " : "routes    ", rl.it[i]);
+    }
+    cli_printf(s, "mdns       %s%s\n", CFG_I(NET_MDNS) && g_hostname[0] ? g_hostname : "off",
+               CFG_I(NET_MDNS) && g_hostname[0] ? ".local" : "");
+    for (int k = ESP_NETIF_DNS_MAIN; k <= ESP_NETIF_DNS_BACKUP; k++)
+    {
+        esp_netif_dns_info_t dns = {0};
+        char t[48] = "";
+        if (!g_eth_netif || esp_netif_get_dns_info(g_eth_netif, k, &dns) != ESP_OK)
+            continue;
+        if (dns.ip.type == ESP_IPADDR_TYPE_V6)
+        {
+            ip6_addr_t a6;
+            memcpy(a6.addr, dns.ip.u_addr.ip6.addr, sizeof(a6.addr));
+            if (!ip6_addr_isany(&a6))
+                ip6addr_ntoa_r(&a6, t, sizeof(t));
+        }
+        else if (dns.ip.u_addr.ip4.addr)
+            snprintf(t, sizeof(t), IPSTR, IP2STR(&dns.ip.u_addr.ip4));
+        if (t[0])
+            cli_printf(s, "dns        %s\n", t);
+    }
+    if (acl_active())
+        cli_printf(s, "acl        active, %" PRIu32 " packets dropped (see 'acl')\n", acl_refused());
     if (settings_net_guard_active())
         cli_printf(s, "note       new network settings, confirmed by this session\n");
     return 0;
@@ -292,7 +539,26 @@ static const cli_cmd_t k_main_cmds[] = {
      "sats\tadditionally the satellites in view",
      cmd_gnss},
     {"ptp", "\tPTP ports, clients and counters", cmd_ptp},
-    {"net", "\tnetwork: link, address, gateway, DNS", cmd_net},
+    {"net",
+     "\tnetwork: link, addresses, gateways (IPv4/IPv6), routes, DNS\n"
+     "route\tlist the static routes\n"
+     "route add <prefix> via <gateway>\tadd a route (or change its gateway),\n"
+     "\te.g. 'net route add 10.1.0.0/16 via 10.20.111.5' or\n"
+     "\t'net route add 2001:db8:1::/48 via fe80::1'\n"
+     "route del <n>|<prefix>\tremove a route\n"
+     "route clear\tremove all routes\n"
+     "\troutes take effect after 'reboot' (rolled back unless someone logs in\n"
+     "\twithin 5 minutes); other addressing: 'config list net.'",
+     cmd_net},
+    {"acl",
+     "\tclient access lists for web, HTTPS, SSH, NTP, G.8275.2\n"
+     "add allow <prefix>...\tonly listed clients get in (once the list is non-empty),\n"
+     "\te.g. 'acl add allow 10.20.111.0/24 2001:db8::/32'\n"
+     "add deny <prefix>...\tthese clients never get an answer (checked first)\n"
+     "del allow|deny <n>|<prefix>\tremove an entry\n"
+     "clear allow|deny\tempty a list\n"
+     "\tchanges apply at once; a change that would lock you out is refused",
+     cmd_acl},
     {"sys", "\tfirmware version, memory, reset reason", cmd_sys},
     {"ssh",
      "\tSSH server: host key, login methods, open sessions\n"

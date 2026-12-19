@@ -81,4 +81,10 @@ const char *cli_log_level_name(int level);
 }
 #endif
 
+/* The SSH client's address of a session (ACL lockout check); NULL on the
+ * serial console. ssp: storage for the result. */
+struct sockaddr;
+struct sockaddr_storage;
+const struct sockaddr *cli_peer_sa(cli_session_t *s, struct sockaddr_storage *ssp);
+
 #endif /* CLI_H */
