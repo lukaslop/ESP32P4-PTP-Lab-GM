@@ -27,48 +27,50 @@ and OTA is disabled, so don't OTA-flash such a build unless you have USB.
 
 ## Configuration
 
-`idf.py menuconfig` -> **PTP Grandmaster Configuration**
+One build for every unit. Everything a user may want to change is a runtime
+setting, stored in the unit (NVS): the web page `/settings`, or `config` on
+the CLI (serial console without login, SSH with the admin login). The values
+in `idf.py menuconfig` -> **PTP Grandmaster Configuration** are only the
+factory defaults (network, PTP ports, display, GNSS pins, ...); hardware
+variants that can't be changed at runtime (RMII clock source, PPS capture
+timer) stay there too.
 
-- `CONFIG_PTP_DISPLAY_ENABLE` (default **off**): 128x64 I2C OLED + screen button.
-  Turn on once the display is attached.
-- **OLED controller**: SH1106 (default, as in the original project), SSD1306
-  or SSD1315. The local `sdkconfig` currently has the display enabled with SSD1315.
-- `CONFIG_PTP_DISPLAY_CYCLE_S` (default 5): advance to the next screen every N
-  seconds (0 = only on button press). The board has no button wired by default.
+## GNSS receiver
 
-Other settings are `#define`s near the top of `main/main.c` (e.g. `PTP_DOMAIN`).
+Detected automatically at every start (setting `gnss.module`, default
+`auto`): u-blox (ZED-F9P, UBX protocol, `main/ubx_timing.c`), Quectel LG290P
+(`main/lg290p_timing.c`), Allystar TAU1201 (`main/allystar_timing.c`), and
+any other receiver sending NMEA is used unconfigured. The module and baud rate
+found are remembered, so the next start finds it at once; the receiver is
+then switched to `gnss.baud` (auto: 921600 for u-blox/LG290P, 460800 for the
+TAU1201).
 
-## GNSS module (TAU1201 or LG290P)
+Settings (`config gnss` on the CLI):
+- `gnss.position`: `auto` (default) surveys once and stores the result in
+  `gnss.fixed_ecef`, later starts use it as fixed position; `survey` at every
+  start; `fixed`; `none` (navigation mode). Clear `gnss.fixed_ecef` to survey
+  again (e.g. after moving the antenna).
+- `gnss.survey_min_s`, `gnss.survey_acc_cm` (0 = no accuracy limit),
+  `gnss.elev_mask`, `gnss.qerr` (u-blox PPS sawtooth correction),
+  `gnss.pps_fix_only` (LG290P).
+- status: `gnss` on the CLI, `/api/status` -> `gnss_module`, the "TIMING CFG"
+  display screen.
 
-`idf.py menuconfig` -> **PTP Grandmaster Configuration** -> **GNSS receiver**.
-
-- **Allystar TAU1201** (default): configured in RAM every boot (`main/allystar_timing.c`).
-- **Quectel LG290P** (`main/lg290p_timing.c`): the baud rate is auto-detected
-  (`CONFIG_PTP_GNSS_BAUD` first, then 460800/115200/921600/230400/9600). Every
-  setting is read back and only written if it differs; then the module saves
-  to its flash and resets once. Options:
-  - antenna position: survey-in at every start (default, `CONFIG_PTP_LG290P_SURVEY_MIN_S`
-    observations, optional accuracy limit), fixed ECEF position
-    (`CONFIG_PTP_LG290P_FIXED_ECEF="X,Y,Z"`, printed in the log after a survey),
-    or rover. Survey-in and fixed position need base-station mode; the firmware
-    re-enables NMEA (RMC/GGA/GSV/GSA/ZDA) and switches RTCM off on the UART.
-  - elevation mask (default 10 deg), PPS only with a fix (default on).
-  - status: `/api/status` -> `gnss_module` (state, firmware, baud, survey
-    progress) and the "TIMING CFG" display screen.
-
-  Breakout wiring: 5V and GND for power, module TXD -> GPIO32, module RXD <-
-  GPIO33 (any of its UARTs; the dedicated UART header is easiest), PPS -> GPIO20.
+LG290P breakout wiring: 5V and GND for power, module TXD -> GPIO32, module RXD
+<- GPIO33 (any of its UARTs; the dedicated UART header is easiest), PPS -> GPIO20.
 
 ## Wiring (Waveshare ESP32-P4-ETH header)
 
+Defaults; every pin is a setting (`pin.*`), limited to free header GPIOs.
+
 | Function            | GPIO | Notes                                   |
 |---------------------|------|-----------------------------------------|
-| GNSS TX -> ESP RX   | 32   | UART1, 115200 baud                      |
+| GNSS TX -> ESP RX   | 32   | UART1, rate detected automatically      |
 | GNSS RX <- ESP TX   | 33   |                                         |
 | GNSS PPS            | 20   |                                         |
 | Status LED          | 2    | active high                             |
 | PPS LED             | 3    | active high                             |
-| OLED SDA            | 7    | only with `CONFIG_PTP_DISPLAY_ENABLE`   |
+| OLED SDA            | 7    | only with `display.enable`              |
 | OLED SCL            | 8    |                                         |
 | Screen button       | 4    | to GND (GPIO1 of the original board is not on this header) |
 

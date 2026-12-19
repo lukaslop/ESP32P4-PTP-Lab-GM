@@ -82,6 +82,10 @@ void allystar_timing_feed_data(const uint8_t *buffer, size_t length);
  */
 uint32_t allystar_timing_baud(void);
 
+/* Detection (gnss_module.c), at the current UART rate: 2 = Allystar
+ * answered, 1 = only NMEA seen, 0 = nothing. */
+int allystar_probe(void);
+
 #ifdef __cplusplus
 }
 #endif

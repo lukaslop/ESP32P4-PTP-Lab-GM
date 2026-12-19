@@ -24,6 +24,8 @@
 #include "sdkconfig.h"
 
 #include "lg290p_timing.h"
+#include "gnss_module.h"
+#include "settings.h"
 
 static const char *TAG = "LG290P";
 
@@ -31,29 +33,17 @@ static const char *TAG = "LG290P";
 #define RESP_TIMEOUT_MS 500
 #define RESP_TRIES 3
 
-/* ---- configuration from Kconfig ---- */
-#if CONFIG_PTP_LG290P_POS_ROVER
-#define WANT_RCVR_MODE 1
-#elif CONFIG_PTP_LG290P_POS_FIXED
-#define WANT_RCVR_MODE 2
-#define WANT_SVIN_MODE 2
-#else
-#define WANT_RCVR_MODE 2
-#define WANT_SVIN_MODE 1
-#endif
-#ifndef WANT_SVIN_MODE
-#define WANT_SVIN_MODE 0
-#endif
-#if CONFIG_PTP_LG290P_PPS_FIX_ONLY
-#define WANT_PPS_MODE 2 /* PPS only in 2D/3D fix */
-#else
-#define WANT_PPS_MODE 1 /* PPS always */
-#endif
+/* ---- configuration (settings gnss.*), decided when the task starts ---- */
+static int s_rcvr_mode = 2;     /* 1 rover, 2 base station (survey / fixed) */
+static int s_svin_mode = 1;     /* 0 off, 1 survey-in, 2 fixed */
+static int s_pps_mode = 2;      /* 1 PPS always, 2 only with a 2D/3D fix */
+static double s_fx, s_fy, s_fz; /* fixed position, metres ECEF */
+#define WANT_RCVR_MODE s_rcvr_mode
+#define WANT_SVIN_MODE s_svin_mode
+#define WANT_PPS_MODE s_pps_mode
 
-/* ---- interface shared with allystar_timing (only one is linked) ---- */
-volatile bool initialization_sequence_done = false;
-const char *volatile g_timing_error_step = NULL;
-volatile bool g_timing_config_ok = false;
+/* initialization_sequence_done, g_timing_error_step, g_timing_config_ok:
+ * gnss_module.c */
 
 /* ---- module state ---- */
 static lg290p_timing_error_cb_t s_err_cb = NULL;
@@ -329,13 +319,24 @@ static bool ensure(const char *step, const char *get, const char *want, const ch
 
 /* ======================================================================== */
 
+bool lg290p_probe(void)
+{
+    if (s_resp_sem == NULL)
+        s_resp_sem = xSemaphoreCreateBinary();
+    if (s_cmd_mtx == NULL)
+        s_cmd_mtx = xSemaphoreCreateMutex();
+    char resp[200];
+    return s_resp_sem && s_cmd_mtx && transact("PQTMVERNO", resp, sizeof(resp), 400, 2) == 1;
+}
+
 static bool detect_baud(void)
 {
-    static const uint32_t cand[] = {CONFIG_PTP_GNSS_BAUD, 460800, 115200, 921600, 230400, 38400, 9600};
+    const uint32_t cand[] = {gnss_first_baud(), gnss_target_baud(GNSS_MOD_LG290P), 460800, 115200, 921600,
+                             230400, 38400, 9600};
     char resp[200];
     for (size_t i = 0; i < sizeof(cand) / sizeof(cand[0]); i++)
     {
-        bool dup = false;
+        bool dup = cand[i] == 0;
         for (size_t j = 0; j < i; j++)
             dup |= cand[j] == cand[i];
         if (dup)
@@ -367,13 +368,13 @@ static bool detect_baud(void)
     return false;
 }
 
-/* Move the module (and our UART) to CONFIG_PTP_GNSS_BAUD if it runs at a
+/* Move the module (and our UART) to the gnss.baud rate if it runs at a
  * different rate. Falls back to the old rate if the module does not answer
  * at the new one, so a failed switch can never strand the link. The new
  * rate is saved to NVM so the module starts with it next time. */
 static void switch_baud(void)
 {
-    const uint32_t want = CONFIG_PTP_GNSS_BAUD, old = s_baud;
+    const uint32_t want = gnss_target_baud(GNSS_MOD_LG290P), old = s_baud;
     if (old == want || old == 0)
         return;
     char set[48], resp[200];
@@ -434,7 +435,7 @@ static bool configure(bool *changed)
 
     /* Elevation mask: compare numerically, the module formats it itself. */
     {
-        double want_el = CONFIG_PTP_LG290P_ELEV_MASK;
+        double want_el = CFG_I(GNSS_ELEV);
         double have = NAN;
         if (transact("PQTMCFGELETHD,R", resp, sizeof(resp), RESP_TIMEOUT_MS, RESP_TRIES) == 1 &&
             resp_values(resp, vals, sizeof(vals)))
@@ -477,35 +478,24 @@ static bool configure(bool *changed)
             }
         }
         bool ok;
-#if WANT_SVIN_MODE == 1
-        double want_acc = CONFIG_PTP_LG290P_SURVEY_ACC_CM / 100.0;
-        ok = have_mode == 1 && have_cnt == CONFIG_PTP_LG290P_SURVEY_MIN_S && fabs(have_acc - want_acc) < 0.005;
-        snprintf(set, sizeof(set), "PQTMCFGSVIN,W,1,%d,%.2f,0,0,0", CONFIG_PTP_LG290P_SURVEY_MIN_S, want_acc);
-#elif WANT_SVIN_MODE == 2
-        double x = NAN, y = NAN, z = NAN;
+        if (WANT_SVIN_MODE == 1)
         {
-            char cfg[96];
-            strncpy(cfg, CONFIG_PTP_LG290P_FIXED_ECEF, sizeof(cfg) - 1);
-            cfg[sizeof(cfg) - 1] = 0;
-            char *f[4];
-            if (split_fields(cfg, f, 4) == 3)
-            {
-                x = strtod(f[0], NULL);
-                y = strtod(f[1], NULL);
-                z = strtod(f[2], NULL);
-            }
+            double want_acc = CFG_I(GNSS_SVIN_ACC) / 100.0;
+            int want_cnt = CFG_I(GNSS_SVIN_S);
+            ok = have_mode == 1 && have_cnt == want_cnt && fabs(have_acc - want_acc) < 0.005;
+            snprintf(set, sizeof(set), "PQTMCFGSVIN,W,1,%d,%.2f,0,0,0", want_cnt, want_acc);
         }
-        if (isnan(x) || isnan(y) || isnan(z) || (x == 0 && y == 0 && z == 0))
+        else if (WANT_SVIN_MODE == 2)
         {
-            fail("FIXED-ECEF"); /* Kconfig string must be "X,Y,Z" in metres */
-            return false;
+            double x = s_fx, y = s_fy, z = s_fz;
+            ok = have_mode == 2 && fabs(hx - x) < 0.001 && fabs(hy - y) < 0.001 && fabs(hz - z) < 0.001;
+            snprintf(set, sizeof(set), "PQTMCFGSVIN,W,2,0,0,%.4f,%.4f,%.4f", x, y, z);
         }
-        ok = have_mode == 2 && fabs(hx - x) < 0.001 && fabs(hy - y) < 0.001 && fabs(hz - z) < 0.001;
-        snprintf(set, sizeof(set), "PQTMCFGSVIN,W,2,0,0,%.4f,%.4f,%.4f", x, y, z);
-#else
-        ok = have_mode == 0;
-        snprintf(set, sizeof(set), "PQTMCFGSVIN,W,0,0,0,0,0,0");
-#endif
+        else
+        {
+            ok = have_mode == 0;
+            snprintf(set, sizeof(set), "PQTMCFGSVIN,W,0,0,0,0,0,0");
+        }
         (void)hx; (void)hy; (void)hz; (void)have_cnt; (void)have_acc;
         if (!ok)
         {
@@ -593,6 +583,22 @@ static void lg290p_task(void *arg)
     switch_baud();
 
     s_state = "configure";
+    switch (gnss_effective_position(&s_fx, &s_fy, &s_fz))
+    {
+    case GNSS_POS_FIXED:
+        s_rcvr_mode = 2;
+        s_svin_mode = 2;
+        break;
+    case GNSS_POS_NONE:
+        s_rcvr_mode = 1;
+        s_svin_mode = 0;
+        break;
+    default:
+        s_rcvr_mode = 2;
+        s_svin_mode = 1;
+        break;
+    }
+    s_pps_mode = CFG_I(GNSS_PPS_FIXONLY) ? 2 : 1;
     bool changed = false;
     char want[8], set[40];
     snprintf(want, sizeof(want), "%d", WANT_RCVR_MODE);
@@ -625,10 +631,11 @@ static void lg290p_task(void *arg)
             goto out;
     }
 
-#if WANT_SVIN_MODE == 1
+    if (WANT_SVIN_MODE == 1)
+    {
     s_state = "survey";
-    ESP_LOGI(TAG, "survey-in: at least %d observations%s", CONFIG_PTP_LG290P_SURVEY_MIN_S,
-             CONFIG_PTP_LG290P_SURVEY_ACC_CM ? " and the accuracy limit" : "");
+    ESP_LOGI(TAG, "survey-in: at least %d observations%s", (int)CFG_I(GNSS_SVIN_S),
+             CFG_I(GNSS_SVIN_ACC) ? " and the accuracy limit" : "");
     int64_t last_log = 0;
     while (1)
     {
@@ -638,8 +645,7 @@ static void lg290p_task(void *arg)
         {
             ESP_LOGI(TAG, "survey-in complete: %lu obs, mean accuracy %.3f m, ECEF %.4f,%.4f,%.4f",
                      (unsigned long)s.obs, s.mean_acc_m, s.x, s.y, s.z);
-            ESP_LOGI(TAG, "to skip the survey on future boots, set fixed position "
-                          "CONFIG_PTP_LG290P_FIXED_ECEF=\"%.4f,%.4f,%.4f\"", s.x, s.y, s.z);
+            gnss_survey_result(s.x, s.y, s.z, s.mean_acc_m);
             break;
         }
         int64_t now = esp_timer_get_time() / 1000;
@@ -654,7 +660,7 @@ static void lg290p_task(void *arg)
         }
         vTaskDelay(pdMS_TO_TICKS(1000));
     }
-#endif
+    }
     s_state = "ready";
     g_timing_config_ok = true;
     ESP_LOGI(TAG, "configuration complete");

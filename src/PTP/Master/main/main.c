@@ -216,7 +216,7 @@ _Static_assert(PTP_ANNOUNCE_DIV >= 1,
 
 /* ─── GNSS UART + PPS pins ─── */
 #define GNSS_UART_NUM UART_NUM_1
-#define GNSS_UART_BAUD CONFIG_PTP_GNSS_BAUD /* LG290P: initial value, auto-detected */
+#define GNSS_UART_BAUD 115200 /* start value only: gnss_module.c finds the receiver's rate */
 /* Pins come from the settings (pin.*, see settings.h); the RMII clock
  * loopback pins are excluded from what the settings accept. */
 #define GNSS_TX_PIN (CFG_I(PIN_GNSS_TX))
@@ -1091,7 +1091,6 @@ static int32_t g_off_hist[OFFSET_HIST_LEN];
 static int32_t g_off_hist_raw[OFFSET_HIST_LEN]; /* unaveraged PPS offset, same indexing */
 static volatile int64_t g_last_raw_offset = 0;  /* last accepted raw PPS offset (servo_task) */
 
-#if CONFIG_PTP_GNSS_ZEDF9P
 /* PPS sawtooth correction from UBX-TIM-TP (see ubx_timing.h). The pulse at
  * PHC (TAI) second S is GPS second S - 315964819 (GPS epoch 1980-01-06 is
  * TAI 1970 + 315964800 + 19 s). The interface description does not give the
@@ -1113,6 +1112,11 @@ static int64_t qerr_apply(uint64_t pps, int64_t raw)
     int64_t tai_s = ((int64_t)pps + 500000000LL) / 1000000000LL;
     int64_t gps_s = tai_s - 315964819LL;
     int32_t q;
+    if (gnss_module() != GNSS_MOD_ZEDF9P || CFG_I(GNSS_QERR) == 3) /* u-blox only; gnss.qerr off */
+    {
+        g_qerr_sign = 0;
+        return raw;
+    }
     g_qerr_want_tow = gps_s >= 0 ? (uint32_t)((gps_s % 604800) * 1000) : 0;
     if (gps_s < 0 || !ubx_qerr_lookup(g_qerr_want_tow, &q))
     {
@@ -1142,7 +1146,8 @@ static int64_t qerr_apply(uint64_t pps, int64_t raw)
             acc[i] = 0;
         }
         n = 0;
-#if CONFIG_PTP_UBX_QERR_AUTO
+        if (CFG_I(GNSS_QERR) == 0) /* auto */
+        {
         int cur = g_qerr_sign == 0 ? 0 : (g_qerr_sign > 0 ? 1 : 2);
         int best = 0;
         for (int i = 1; i < 3; i++)
@@ -1154,19 +1159,15 @@ static int64_t qerr_apply(uint64_t pps, int64_t raw)
             ESP_LOGI("SERVO", "qErr correction: %s (noise none/plus/minus %.1f/%.1f/%.1f ns)",
                      best == 0 ? "off" : (best == 1 ? "offset + qErr" : "offset - qErr"), r[0], r[1], r[2]);
         }
-#endif
+        }
     }
-#if CONFIG_PTP_UBX_QERR_PLUS
-    g_qerr_sign = 1;
-#elif CONFIG_PTP_UBX_QERR_MINUS
-    g_qerr_sign = -1;
-#elif CONFIG_PTP_UBX_QERR_OFF
-    g_qerr_sign = 0;
-#endif
+    if (CFG_I(GNSS_QERR) == 1) /* plus */
+        g_qerr_sign = 1;
+    else if (CFG_I(GNSS_QERR) == 2) /* minus */
+        g_qerr_sign = -1;
     int64_t qi = llround(qn);
     return g_qerr_sign > 0 ? raw + qi : (g_qerr_sign < 0 ? raw - qi : raw);
 }
-#endif
 static uint16_t g_off_hist_head = 0;  /* next write index */
 static uint16_t g_off_hist_count = 0;
 static portMUX_TYPE g_off_hist_lock = portMUX_INITIALIZER_UNLOCKED;
@@ -2614,7 +2615,6 @@ static void sat_table_mark_used(int sys, int prn, int64_t now_ms)
     portEXIT_CRITICAL(&g_sats_lock);
 }
 
-#if CONFIG_PTP_GNSS_ZEDF9P
 /* ZED-F9P: the receiver data arrives as UBX, not NMEA (ubx_timing.c). This
  * sets exactly what parse_rmc/parse_zda (time + validity), parse_gga
  * (satellites used), parse_gsa (fix mode, DOP, used flags) and parse_gsv
@@ -2733,7 +2733,6 @@ static void ubx_nav_handler(uint8_t id, const uint8_t *p, uint16_t len)
         portEXIT_CRITICAL(&g_gnss_sig_lock);
     }
 }
-#endif
 
 static bool parse_gsv(const char *line)
 {
@@ -3950,9 +3949,7 @@ static void servo_task(void *arg)
             if (!pps_plausible_snap)
                 continue; /* garbage PHC capture (see pps_task) */
             int64_t raw_offset = (int64_t)pps - (((int64_t)pps + 500000000LL) / 1000000000LL) * 1000000000LL;
-#if CONFIG_PTP_GNSS_ZEDF9P
-            raw_offset = qerr_apply(pps, raw_offset); /* PPS sawtooth correction */
-#endif
+            raw_offset = qerr_apply(pps, raw_offset); /* PPS sawtooth correction (u-blox) */
 
 #define HARD_REJECT_NS 100000LL /* 100 µs */
 #if HOLDOVER_FREEZE_FREQ
@@ -4401,9 +4398,9 @@ static void gnss_task(void *arg)
          * (success OR failure), skip the call entirely; the direct
          * flag-check avoids the function call across the translation-unit
          * boundary. */
-        if (GNSS_FEED_ALWAYS || !initialization_sequence_done)
+        if (gnss_feed_always() || !initialization_sequence_done)
         {
-            gnss_timing_feed(chunk, (size_t)len);
+            gnss_feed(chunk, (size_t)len);
         }
 
         for (int ci = 0; ci < len; ci++)
@@ -6036,37 +6033,43 @@ static void render_screen_timing_cfg(void)
         u8g2_SetFont(&u8g2, u8g2_font_7x14B_tf);
         u8g2_DrawStr(&u8g2, 0, 30, "READY");
         u8g2_SetFont(&u8g2, u8g2_font_6x10_tf);
-#if CONFIG_PTP_GNSS_LG290P
-        u8g2_DrawStr(&u8g2, 0, 46, "LG290P configured");
-        snprintf(buf, sizeof(buf), "%.21s", lg290p_version());
+        snprintf(buf, sizeof(buf), "%s configured", gnss_module_name());
+        u8g2_DrawStr(&u8g2, 0, 46, buf);
+        snprintf(buf, sizeof(buf), "%.21s", gnss_version()[0] ? gnss_version() : gnss_state());
         u8g2_DrawStr(&u8g2, 0, 58, buf);
-#else
-        u8g2_DrawStr(&u8g2, 0, 46, "Survey complete");
-        u8g2_DrawStr(&u8g2, 0, 58, "Module in RAM mode");
-#endif
     }
     else
     {
         u8g2_SetFont(&u8g2, u8g2_font_7x14B_tf);
         u8g2_DrawStr(&u8g2, 0, 30, "RUNNING");
         u8g2_SetFont(&u8g2, u8g2_font_6x10_tf);
-#if CONFIG_PTP_GNSS_LG290P
-        lg290p_survey_t sv;
-        lg290p_get_survey(&sv);
-        snprintf(buf, sizeof(buf), "LG290P: %s", lg290p_state());
+        snprintf(buf, sizeof(buf), "%s: %s", gnss_module_name(), gnss_state());
         u8g2_DrawStr(&u8g2, 0, 46, buf);
-        if (sv.valid >= 1)
+        if (gnss_module() == GNSS_MOD_LG290P)
         {
-            snprintf(buf, sizeof(buf), "%lu/%lus acc %.2fm", (unsigned long)sv.obs,
-                     (unsigned long)sv.cfg_dur, sv.mean_acc_m);
+            lg290p_survey_t sv;
+            lg290p_get_survey(&sv);
+            if (sv.valid >= 1)
+            {
+                snprintf(buf, sizeof(buf), "%lu/%lus acc %.2fm", (unsigned long)sv.obs,
+                         (unsigned long)sv.cfg_dur, sv.mean_acc_m);
+                u8g2_DrawStr(&u8g2, 0, 58, buf);
+            }
+        }
+        else if (gnss_module() == GNSS_MOD_ZEDF9P && !strcmp(gnss_state(), "survey"))
+        {
+            ubx_survey_t sv;
+            ubx_get_survey(&sv);
+            snprintf(buf, sizeof(buf), "%lu/%lus acc %.2fm", (unsigned long)sv.dur_s,
+                     (unsigned long)sv.min_dur_s, sv.mean_acc_m);
             u8g2_DrawStr(&u8g2, 0, 58, buf);
         }
-#else
-        u8g2_DrawStr(&u8g2, 0, 46, "Configuring " GNSS_MODULE_NAME);
+        else if (gnss_survey_seconds() > 0)
+        {
 
         /* Format the configured survey duration sensibly: minutes if it's a
          * whole number of minutes, otherwise mm:ss. */
-        unsigned secs = GNSS_SURVEY_SECONDS;
+        unsigned secs = gnss_survey_seconds();
         if (secs % 60 == 0)
         {
             snprintf(buf, sizeof(buf), "Survey ~%u min", secs / 60);
@@ -6080,7 +6083,7 @@ static void render_screen_timing_cfg(void)
             snprintf(buf, sizeof(buf), "Survey ~%u sec", secs);
         }
         u8g2_DrawStr(&u8g2, 0, 58, buf);
-#endif
+        }
     }
 }
 
@@ -7190,14 +7193,12 @@ void app_main(void)
     gnss_uart_init();
     uart_flush(GNSS_UART_NUM);
 
-    /* Kick off the TAU1201 timing-mode configurator. Runs as its own task,
-     * shares the GNSS UART RX stream via allystar_timing_feed_data() which is
-     * called from gnss_task. Fails are reported via the callback and the
-     * OLED auto-jumps to screen 5. */
-#if CONFIG_PTP_GNSS_ZEDF9P
-    ubx_set_nav_callback(ubx_nav_handler); /* receiver data as UBX, see ubx_nav_handler */
-#endif
-    gnss_timing_start(timing_config_error_cb);
+    /* GNSS receiver: detection (gnss_module.c), then the matching
+     * configurator as its own task; it shares the UART RX stream through
+     * gnss_feed() from gnss_task. Fails are reported via the callback and
+     * the OLED auto-jumps to screen 5. */
+    ubx_set_nav_callback(ubx_nav_handler); /* u-blox data arrives as UBX, see ubx_nav_handler */
+    gnss_start(timing_config_error_cb);
 
     /* (DHCP-fallback semaphores + task were created earlier, before
      * esp_eth_start — see the ordering comment there.) */

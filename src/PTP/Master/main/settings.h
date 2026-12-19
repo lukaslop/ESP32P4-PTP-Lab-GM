@@ -96,6 +96,29 @@ typedef enum
       "Command line over SSH (port 22), same login as the web settings and OTA.")                                  \
     X(SSH_PWAUTH, "ssh.password_auth", "s_pw", ST_BOOL, 1, NULL, 0, 1, NULL, 0, "system", "SSH password login",   \
       "Off: only the authorized public keys (SSH section below) can log in. Needs at least one key.")              \
+    X(GNSS_MODULE, "gnss.module", "gn_mod", ST_ENUM, 0, NULL, 0, 4, "auto|zed-f9p|lg290p|tau1201|nmea", SF_REBOOT,  \
+      "gnss", "Receiver",                                                                                          \
+      "auto: detected at every start (u-blox, Quectel LG290P, Allystar TAU1201, otherwise plain NMEA).")          \
+    X(GNSS_BAUD, "gnss.baud", "gn_baud", ST_ENUM, 0, NULL, 0, 6, "auto|115200|230400|460800|921600|38400|9600",     \
+      SF_REBOOT, "gnss", "UART speed",                                                                             \
+      "Rate the receiver is switched to. auto: 921600 (u-blox, LG290P), 460800 (TAU1201).")                       \
+    X(GNSS_POS, "gnss.position", "gn_pos", ST_ENUM, 0, NULL, 0, 3, "auto|survey|fixed|none", SF_REBOOT, "gnss",      \
+      "Antenna position",                                                                                          \
+      "auto: survey once, then use the result (gnss.fixed_ecef) as fixed position. survey: at every start. "      \
+      "fixed: gnss.fixed_ecef. none: navigation mode (moving antenna).")                                           \
+    X(GNSS_SVIN_S, "gnss.survey_min_s", "gn_svs", ST_INT, 1800, NULL, 60, 86400, NULL, SF_REBOOT, "gnss",          \
+      "Survey minimum duration (s)", NULL)                                                                         \
+    X(GNSS_SVIN_ACC, "gnss.survey_acc_cm", "gn_sva", ST_INT, 200, NULL, 0, 100000, NULL, SF_REBOOT, "gnss",        \
+      "Survey accuracy limit (cm)", "The survey ends once the mean position is better than this. 0: no limit.")  \
+    X(GNSS_ECEF, "gnss.fixed_ecef", "gn_ecef", ST_STR, 0, "", 0, 63, NULL, SF_REBOOT, "gnss", "Fixed position",    \
+      "ECEF X,Y,Z in metres. Filled in by a finished survey when the position mode is auto; empty it to "         \
+      "survey again.")                                                                                             \
+    X(GNSS_ELEV, "gnss.elev_mask", "gn_elev", ST_INT, 10, NULL, 0, 60, NULL, SF_REBOOT, "gnss",                    \
+      "Elevation mask (deg)", "Satellites below this elevation are not used.")                                    \
+    X(GNSS_QERR, "gnss.qerr", "gn_qerr", ST_ENUM, 0, NULL, 0, 3, "auto|plus|minus|off", 0, "gnss",                 \
+      "PPS sawtooth correction", "u-blox only: apply the qErr of UBX-TIM-TP to each PPS edge.")                   \
+    X(GNSS_PPS_FIXONLY, "gnss.pps_fix_only", "gn_ppsf", ST_BOOL, 1, NULL, 0, 1, NULL, SF_REBOOT, "gnss",            \
+      "PPS only with a fix", "LG290P only.")                                                                       \
     X(PIN_GNSS_RX, "pin.gnss_rx", "g_rx", ST_GPIO, CONFIG_PTP_GNSS_RX_GPIO, NULL, 0, 0, NULL, SF_REBOOT, "pins",    \
       "GNSS RX (module TX)", NULL)                                                                                 \
     X(PIN_GNSS_TX, "pin.gnss_tx", "g_tx", ST_GPIO, CONFIG_PTP_GNSS_TX_GPIO, NULL, 0, 0, NULL, SF_REBOOT, "pins",    \

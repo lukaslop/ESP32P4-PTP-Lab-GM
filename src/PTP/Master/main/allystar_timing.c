@@ -80,6 +80,7 @@
 #include "sdkconfig.h"     /* CONFIG_PTP_GNSS_BAUD */
 
 #include "allystar_timing.h"
+#include "gnss_module.h"
 
 static const char *TAG = "ALLYSTAR_TIMING";  /* prefixes every log line from this file */
 
@@ -231,9 +232,8 @@ static const char *STEP_CFG_SURVEY   = "CFG-SURVEY";
  * the UART at a time (this task, and whatever else on the board might
  * also transmit on it), so bytes from two different sends can't interleave. */
 
-volatile bool       initialization_sequence_done = false;
-const char *volatile g_timing_error_step          = NULL;
-volatile bool       g_timing_config_ok            = false;
+/* initialization_sequence_done, g_timing_error_step, g_timing_config_ok:
+ * gnss_module.c */
 
 static SemaphoreHandle_t   ack_sem        = NULL;
 static SemaphoreHandle_t   uart_tx_mutex  = NULL;
@@ -614,7 +614,7 @@ void allystar_timing_feed_data(const uint8_t *buffer, size_t length)
 
 /* ============================ Baud rate ================================== */
 /* Find the rate the module talks at (it may have been configured to a
- * non-default rate and saved before), then move it to CONFIG_PTP_GNSS_BAUD.
+ * non-default rate and saved before), then move it to the gnss.baud rate.
  * The change is NOT saved (CFG-CFG) - this configurator stays RAM-only; the
  * module is powered from the board, and when only the ESP32 restarts (OTA)
  * detection simply finds the already-switched rate again. */
@@ -634,10 +634,10 @@ static bool nmea_flowing(uint32_t window_ms)
 
 static bool detect_baud(void)
 {
-    static const uint32_t cand[] = {CONFIG_PTP_GNSS_BAUD, 115200, 460800, 921600,
+    const uint32_t cand[] = {gnss_first_baud(), gnss_target_baud(GNSS_MOD_TAU1201), 115200, 460800, 921600,
                                     230400, 9600, 38400, 57600, 19200, 4800};
     for (size_t i = 0; i < sizeof(cand) / sizeof(cand[0]); i++) {
-        bool dup = false;
+        bool dup = cand[i] == 0;
         for (size_t j = 0; j < i; j++) dup |= cand[j] == cand[i];
         if (dup) continue;
         uart_set_baudrate(EX_UART_NUM, cand[i]);
@@ -652,7 +652,7 @@ static bool detect_baud(void)
 
 static void switch_baud(void)
 {
-    const uint32_t want = CONFIG_PTP_GNSS_BAUD, old = current_baud;
+    const uint32_t want = gnss_target_baud(GNSS_MOD_TAU1201), old = current_baud;
     if (old == want || old == 0) return;
 
     /* Which module UART are we on? Poll both; ours reports the current rate. */
@@ -692,6 +692,26 @@ static void switch_baud(void)
         current_baud = 0;
         ESP_LOGE(TAG, "module lost after baud switch attempt");
     }
+}
+
+static void resources_init(void)
+{
+    if (ack_sem       == NULL) ack_sem       = xSemaphoreCreateBinary();
+    if (uart_tx_mutex == NULL) uart_tx_mutex = xSemaphoreCreateMutex();
+    if (timing_stream == NULL) {
+        timing_stream = xStreamBufferCreate(STREAM_BUF_BYTES, 1);
+        parser_reset();
+    }
+}
+
+/* Detection (gnss_module.c), at the current UART rate: 2 = an Allystar
+ * receiver answered a NAV-POSLLH poll, 1 = NMEA arrives but nobody answered,
+ * 0 = no NMEA. */
+int allystar_probe(void)
+{
+    resources_init();
+    if (!nmea_flowing(1500)) return 0;
+    return poll_navposllh(600) ? 2 : 1;
 }
 
 uint32_t allystar_timing_baud(void)
@@ -1033,9 +1053,7 @@ void initialize_allystar_timing_service(allystar_timing_error_cb_t cb)
         return;
     }
     app_error_cb = cb;
-    if (ack_sem       == NULL) ack_sem       = xSemaphoreCreateBinary();
-    if (uart_tx_mutex == NULL) uart_tx_mutex = xSemaphoreCreateMutex();
-    if (timing_stream == NULL) timing_stream = xStreamBufferCreate(STREAM_BUF_BYTES, 1);
+    resources_init();
     parser_reset();
 
     /* 4096-byte stack, priority 5, no task-notification handle needed by

@@ -268,6 +268,16 @@ static bool parse_value(int idx, const char *txt, int32_t *iv, char *sv, size_t 
                     return false;
                 }
         }
+        if (idx == CFG_GNSS_ECEF && l > 0)
+        {
+            extern bool gnss_parse_ecef(const char *s, double *x, double *y, double *z);
+            double x, y, z;
+            if (!gnss_parse_ecef(txt, &x, &y, &z))
+            {
+                snprintf(err, errlen, "%s: expected X,Y,Z in metres (ECEF, near the earth's surface)", d->key);
+                return false;
+            }
+        }
         if (idx == CFG_TIME_TZ)
         {
             for (size_t i = 0; i < l; i++)

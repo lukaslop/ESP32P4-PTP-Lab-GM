@@ -61,6 +61,9 @@ typedef struct
 
 void initialize_lg290p_timing_service(lg290p_timing_error_cb_t error_callback);
 void lg290p_timing_feed_data(const uint8_t *buffer, size_t length);
+/* Detection (gnss_module.c): does an LG290P answer $PQTMVERNO at the
+ * current UART rate? */
+bool lg290p_probe(void);
 
 /* Status for web/OLED. Strings are static or owned by the module. */
 const char *lg290p_state(void);        /* detect / configure / reset / survey / ready / no-response */

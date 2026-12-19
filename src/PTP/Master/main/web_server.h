@@ -683,43 +683,46 @@ static esp_err_t status_handler(httpd_req_t *req)
 
     {
         const char *err = g_timing_error_step;
-#if CONFIG_PTP_GNSS_LG290P
-        lg290p_survey_t sv;
-        lg290p_get_survey(&sv);
+        double px = 0, py = 0, pz = 0;
+        gnss_pos_mode_t pm = gnss_effective_position(&px, &py, &pz);
+        static const char *const pm_names[] = {"auto", "survey", "fixed", "none"};
         off = web_append(buf, BUF_SZ, off,
-            "\"gnss_module\":{\"name\":\"LG290P\",\"state\":\"%s\",\"error_step\":%s%s%s,"
-            "\"version\":\"%s\",\"baud\":%" PRIu32 ",\"survey\":{\"valid\":%d,\"obs\":%" PRIu32
-            ",\"min_obs\":%" PRIu32 ",\"mean_acc_m\":%.3f,\"age_ms\":%lld}},",
-            lg290p_state(), err ? "\"" : "", err ? err : "null", err ? "\"" : "",
-            lg290p_version(), lg290p_baud(), sv.valid, sv.obs, sv.cfg_dur, sv.mean_acc_m,
-            (long long)sv.age_ms);
-#elif CONFIG_PTP_GNSS_ZEDF9P
-        ubx_survey_t sv;
-        ubx_get_survey(&sv);
-        uint32_t tp_rx, tp_tow;
-        uint8_t tp_flags;
-        ubx_tp_diag(&tp_rx, &tp_tow, &tp_flags);
-        off = web_append(buf, BUF_SZ, off,
-            "\"gnss_module\":{\"name\":\"ZED-F9P\",\"state\":\"%s\",\"error_step\":%s%s%s,"
-            "\"version\":\"%s\",\"baud\":%" PRIu32 ",\"survey\":{\"valid\":%d,\"obs\":%" PRIu32
-            ",\"dur_s\":%" PRIu32 ",\"min_dur_s\":%" PRIu32 ",\"mean_acc_m\":%.3f,\"age_ms\":%lld},"
-            "\"qerr\":{\"applied\":\"%s\",\"last_ps\":%ld,\"matched\":%" PRIu32 ",\"missed\":%" PRIu32
-            ",\"noise_ns\":{\"none\":%.1f,\"plus\":%.1f,\"minus\":%.1f},"
-            "\"tp_rx\":%" PRIu32 ",\"tp_last_tow\":%" PRIu32 ",\"tp_last_flags\":%u,\"want_tow\":%" PRIu32 ",\"tp_raw_qerr_ps\":%ld}},",
-            ubx_state(), err ? "\"" : "", err ? err : "null", err ? "\"" : "",
-            ubx_version(), ubx_baud(), sv.valid, sv.obs, sv.dur_s, sv.min_dur_s, sv.mean_acc_m,
-            (long long)sv.age_ms,
-            g_qerr_sign > 0 ? "plus" : (g_qerr_sign < 0 ? "minus" : "none"), (long)g_qerr_last_ps,
-            g_qerr_matched, g_qerr_missed,
-            isnan(g_qerr_rms[0]) ? -1.0 : g_qerr_rms[0], isnan(g_qerr_rms[1]) ? -1.0 : g_qerr_rms[1],
-            isnan(g_qerr_rms[2]) ? -1.0 : g_qerr_rms[2], tp_rx, tp_tow, (unsigned)tp_flags, g_qerr_want_tow, (long)ubx_tp_last_qerr_raw());
-#else
-        off = web_append(buf, BUF_SZ, off,
-            "\"gnss_module\":{\"name\":\"%s\",\"baud\":%" PRIu32 ",\"state\":\"%s\",\"error_step\":%s%s%s},",
-            GNSS_MODULE_NAME, allystar_timing_baud(),
-            err ? "error" : (g_timing_config_ok ? "ready" : (initialization_sequence_done ? "done" : "configure")),
-            err ? "\"" : "", err ? err : "null", err ? "\"" : "");
-#endif
+            "\"gnss_module\":{\"name\":\"%s\",\"state\":\"%s\",\"error_step\":%s%s%s,"
+            "\"version\":\"%s\",\"baud\":%" PRIu32 ",\"position\":{\"mode\":\"%s\",\"setting\":\"%s\"",
+            gnss_module_name(), gnss_state(), err ? "\"" : "", err ? err : "null", err ? "\"" : "",
+            gnss_version(), gnss_baud(), pm_names[pm], pm_names[CFG_I(GNSS_POS)]);
+        if (pm == GNSS_POS_FIXED)
+            off = web_append(buf, BUF_SZ, off, ",\"ecef\":[%.4f,%.4f,%.4f]", px, py, pz);
+        off = web_append(buf, BUF_SZ, off, "}");
+        if (gnss_module() == GNSS_MOD_LG290P)
+        {
+            lg290p_survey_t sv;
+            lg290p_get_survey(&sv);
+            off = web_append(buf, BUF_SZ, off,
+                ",\"survey\":{\"valid\":%d,\"obs\":%" PRIu32 ",\"min_obs\":%" PRIu32 ",\"mean_acc_m\":%.3f,\"age_ms\":%lld}",
+                sv.valid, sv.obs, sv.cfg_dur, sv.mean_acc_m, (long long)sv.age_ms);
+        }
+        else if (gnss_module() == GNSS_MOD_ZEDF9P)
+        {
+            ubx_survey_t sv;
+            ubx_get_survey(&sv);
+            uint32_t tp_rx, tp_tow;
+            uint8_t tp_flags;
+            ubx_tp_diag(&tp_rx, &tp_tow, &tp_flags);
+            off = web_append(buf, BUF_SZ, off,
+                ",\"survey\":{\"valid\":%d,\"obs\":%" PRIu32
+                ",\"dur_s\":%" PRIu32 ",\"min_dur_s\":%" PRIu32 ",\"mean_acc_m\":%.3f,\"age_ms\":%lld},"
+                "\"qerr\":{\"applied\":\"%s\",\"last_ps\":%ld,\"matched\":%" PRIu32 ",\"missed\":%" PRIu32
+                ",\"noise_ns\":{\"none\":%.1f,\"plus\":%.1f,\"minus\":%.1f},"
+                "\"tp_rx\":%" PRIu32 ",\"tp_last_tow\":%" PRIu32 ",\"tp_last_flags\":%u,\"want_tow\":%" PRIu32 ",\"tp_raw_qerr_ps\":%ld}",
+                sv.valid, sv.obs, sv.dur_s, sv.min_dur_s, sv.mean_acc_m, (long long)sv.age_ms,
+                g_qerr_sign > 0 ? "plus" : (g_qerr_sign < 0 ? "minus" : "none"), (long)g_qerr_last_ps,
+                g_qerr_matched, g_qerr_missed,
+                isnan(g_qerr_rms[0]) ? -1.0 : g_qerr_rms[0], isnan(g_qerr_rms[1]) ? -1.0 : g_qerr_rms[1],
+                isnan(g_qerr_rms[2]) ? -1.0 : g_qerr_rms[2], tp_rx, tp_tow, (unsigned)tp_flags, g_qerr_want_tow,
+                (long)ubx_tp_last_qerr_raw());
+        }
+        off = web_append(buf, BUF_SZ, off, "},");
     }
     {
         eee_info_t e = g_eee;
@@ -1012,14 +1015,22 @@ static esp_err_t offsets_handler(httpd_req_t *req)
     return r;
 }
 
-#if CONFIG_PTP_GNSS_LG290P
 /* ---------------------------------------------------------------------------
  *  GET /api/gnss/raw          most recent raw sentences from the LG290P
  *  GET /api/gnss/cmd?c=PQTM...  send one PQTM command, return the reply
  *                               (Basic Auth: OTA credential, can change config)
  * --------------------------------------------------------------------------- */
+static esp_err_t gnss_not_lg290p(httpd_req_t *req)
+{
+    httpd_resp_set_status(req, "404 Not Found");
+    httpd_resp_set_type(req, "text/plain");
+    return httpd_resp_sendstr(req, "only available with an LG290P receiver\n");
+}
+
 static esp_err_t gnss_raw_handler(httpd_req_t *req)
 {
+    if (gnss_module() != GNSS_MOD_LG290P)
+        return gnss_not_lg290p(req);
     const size_t n = 48 * 122 + 1;
     char *buf = (char *)malloc(n);
     if (!buf)
@@ -1054,6 +1065,8 @@ static void url_decode_inplace(char *s)
 
 static esp_err_t gnss_cmd_handler(httpd_req_t *req)
 {
+    if (gnss_module() != GNSS_MOD_LG290P)
+        return gnss_not_lg290p(req);
     if (ota_check_basic_auth(req) != ESP_OK)
         return ESP_FAIL;
     char q[200], c[160];
@@ -1078,7 +1091,6 @@ static esp_err_t gnss_cmd_handler(httpd_req_t *req)
     strlcat(resp, "\n", sizeof(resp));
     return httpd_resp_sendstr(req, resp);
 }
-#endif
 
 static esp_err_t bmca_handler(httpd_req_t *req)
 {
@@ -1608,14 +1620,12 @@ static httpd_handle_t web_server_start(void)
         .user_ctx = NULL,
     };
     httpd_register_uri_handler(server, &uri_metrics);
-#if CONFIG_PTP_GNSS_LG290P
     static const httpd_uri_t uri_gnss_raw = {
         .uri = "/api/gnss/raw", .method = HTTP_GET, .handler = gnss_raw_handler, .user_ctx = NULL};
     static const httpd_uri_t uri_gnss_cmd = {
         .uri = "/api/gnss/cmd", .method = HTTP_GET, .handler = gnss_cmd_handler, .user_ctx = NULL};
     httpd_register_uri_handler(server, &uri_gnss_raw);
     httpd_register_uri_handler(server, &uri_gnss_cmd);
-#endif
 
     ESP_LOGI(WEB_TAG, "HTTP server ready -- open http://<device-ip>/ in a browser");
     ESP_LOGI(WEB_TAG, "  GET  /            -> status page");

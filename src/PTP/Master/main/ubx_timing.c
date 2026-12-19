@@ -22,6 +22,8 @@
 #include "sdkconfig.h"
 
 #include "ubx_timing.h"
+#include "gnss_module.h"
+#include "settings.h"
 
 static const char *TAG = "UBX";
 
@@ -76,18 +78,13 @@ static const char *TAG = "UBX";
 #define K_MSG_UBX_NAV_DOP 0x20910039u
 #define K_MSG_UBX_NAV_TIMEGPS 0x20910048u
 
-#if CONFIG_PTP_UBX_POS_FIXED
-#define WANT_TMODE 2
-#elif CONFIG_PTP_UBX_POS_NONE
-#define WANT_TMODE 0
-#else
-#define WANT_TMODE 1
-#endif
+/* Time mode from the setting gnss.position (gnss_effective_position):
+ * 0 off, 1 survey-in, 2 fixed. Decided once per configuration run. */
+static int s_tmode = 1;
+static double s_fx, s_fy, s_fz; /* fixed position, metres ECEF */
 
-/* ---- interface shared with the other configurators ---- */
-volatile bool initialization_sequence_done = false;
-const char *volatile g_timing_error_step = NULL;
-volatile bool g_timing_config_ok = false;
+/* initialization_sequence_done, g_timing_error_step, g_timing_config_ok:
+ * gnss_module.c */
 
 /* ---- state ---- */
 static ubx_timing_error_cb_t s_err_cb;
@@ -187,6 +184,10 @@ static void on_frame(uint8_t cls, uint8_t id, const uint8_t *p, uint16_t len)
     if (cls == 0x01 && id == 0x3B && len >= 40) /* NAV-SVIN */
     {
         ubx_survey_t s = {
+            /* meanX/Y/Z: I4 cm at 12/16/20, meanXHP..: I1 0.1 mm at 24..26 */
+            .x = (int32_t)rd_u32(p + 12) / 100.0 + (int8_t)p[24] / 10000.0,
+            .y = (int32_t)rd_u32(p + 16) / 100.0 + (int8_t)p[25] / 10000.0,
+            .z = (int32_t)rd_u32(p + 20) / 100.0 + (int8_t)p[26] / 10000.0,
             .dur_s = rd_u32(p + 8),
             .mean_acc_m = rd_u32(p + 28) / 10000.0f,
             .obs = rd_u32(p + 32),
@@ -485,12 +486,20 @@ static bool poll_version(void)
     return true;
 }
 
+bool ubx_probe(void)
+{
+    if (s_resp_sem == NULL)
+        s_resp_sem = xSemaphoreCreateBinary();
+    return s_resp_sem && poll_version();
+}
+
 static bool detect_baud(void)
 {
-    static const uint32_t cand[] = {CONFIG_PTP_GNSS_BAUD, 38400, 115200, 921600, 460800, 230400, 9600};
+    const uint32_t cand[] = {gnss_first_baud(), gnss_target_baud(GNSS_MOD_ZEDF9P), 38400, 115200, 921600, 460800,
+                             230400, 9600};
     for (size_t i = 0; i < sizeof(cand) / sizeof(cand[0]); i++)
     {
-        bool dup = false;
+        bool dup = cand[i] == 0;
         for (size_t j = 0; j < i; j++)
             dup |= cand[j] == cand[i];
         if (dup)
@@ -508,7 +517,7 @@ static bool detect_baud(void)
 
 static void switch_baud(void)
 {
-    const uint32_t want = CONFIG_PTP_GNSS_BAUD, old = s_baud;
+    const uint32_t want = gnss_target_baud(GNSS_MOD_ZEDF9P), old = s_baud;
     if (old == want || old == 0)
         return;
     uint8_t set[4 + 8] = {0, 0x03, 0, 0};
@@ -534,30 +543,6 @@ static void switch_baud(void)
         ESP_LOGE(TAG, "module lost after baud switch attempt");
 }
 
-static bool parse_fixed_ecef(int64_t *x01mm, int64_t *y01mm, int64_t *z01mm)
-{
-#if CONFIG_PTP_UBX_POS_FIXED
-    char cfg[96];
-    strncpy(cfg, CONFIG_PTP_UBX_FIXED_ECEF, sizeof(cfg) - 1);
-    cfg[sizeof(cfg) - 1] = 0;
-    char *a = cfg, *b = strchr(a, ','), *c = b ? strchr(b + 1, ',') : NULL;
-    if (!b || !c)
-        return false;
-    *b++ = 0;
-    *c++ = 0;
-    double x = strtod(a, NULL), y = strtod(b, NULL), z = strtod(c, NULL);
-    if (x == 0 && y == 0 && z == 0)
-        return false;
-    *x01mm = llround(x * 10000.0);
-    *y01mm = llround(y * 10000.0);
-    *z01mm = llround(z * 10000.0);
-    return true;
-#else
-    (void)x01mm; (void)y01mm; (void)z01mm;
-    return false;
-#endif
-}
-
 static bool configure(int *changed)
 {
     cfg_item_t items[64];
@@ -570,7 +555,7 @@ static bool configure(int *changed)
     ADD(K_UART1OUTPROT_RTCM3X, 0, false);
     /* navigation: stationary platform, elevation mask */
     ADD(K_NAVSPG_DYNMODEL, 2, false);
-    ADD(K_NAVSPG_INFIL_MINELEV, CONFIG_PTP_UBX_ELEV_MASK, false);
+    ADD(K_NAVSPG_INFIL_MINELEV, CFG_I(GNSS_ELEV), false);
     /* timepulse: 1 Hz, 100 ms, rising edge, no pulse until locked, GPS grid */
     ADD(K_TP_TP1_ENA, 1, true);
     ADD(K_TP_PULSE_DEF, 0, true);
@@ -601,19 +586,18 @@ static bool configure(int *changed)
     ADD(K_MSG_NMEA_GBS, 0, false);
     ADD(K_MSG_NMEA_VLW, 0, false);
     ADD(K_MSG_UBX_TIM_TP, 1, true);
-    ADD(K_MSG_UBX_NAV_SVIN, WANT_TMODE == 1 ? 1 : 0, false);
+    ADD(K_MSG_UBX_NAV_SVIN, s_tmode == 1 ? 1 : 0, false);
     /* time mode */
-#if WANT_TMODE == 1
-    ADD(K_TMODE_SVIN_MIN_DUR, CONFIG_PTP_UBX_SURVEY_MIN_S, true);
-    ADD(K_TMODE_SVIN_ACC_LIMIT, (int64_t)CONFIG_PTP_UBX_SURVEY_ACC_CM * 100, true);
-    ADD(K_TMODE_MODE, 1, true); /* last: starts the survey with the limits above */
-#elif WANT_TMODE == 2
-    int64_t x, y, z;
-    if (!parse_fixed_ecef(&x, &y, &z))
+    if (s_tmode == 1)
     {
-        fail("FIXED-ECEF");
-        return false;
+        ADD(K_TMODE_SVIN_MIN_DUR, CFG_I(GNSS_SVIN_S), true);
+        /* 0 = no limit: the largest value the receiver takes */
+        ADD(K_TMODE_SVIN_ACC_LIMIT, CFG_I(GNSS_SVIN_ACC) ? (int64_t)CFG_I(GNSS_SVIN_ACC) * 100 : 0x7FFFFFFF, true);
+        ADD(K_TMODE_MODE, 1, true); /* last: starts the survey with the limits above */
     }
+    else if (s_tmode == 2)
+    {
+    int64_t x = llround(s_fx * 10000.0), y = llround(s_fy * 10000.0), z = llround(s_fz * 10000.0); /* 0.1 mm */
     ADD(K_TMODE_POS_TYPE, 0, true);
     ADD(K_TMODE_ECEF_X, x / 100, true); /* cm */
     ADD(K_TMODE_ECEF_Y, y / 100, true);
@@ -622,9 +606,9 @@ static bool configure(int *changed)
     ADD(K_TMODE_ECEF_Y_HP, y % 100, true);
     ADD(K_TMODE_ECEF_Z_HP, z % 100, true);
     ADD(K_TMODE_MODE, 2, true);
-#else
-    ADD(K_TMODE_MODE, 0, true);
-#endif
+    }
+    else
+        ADD(K_TMODE_MODE, 0, true);
 #undef ADD
     return cfg_ensure("CFG", items, n, changed);
 }
@@ -650,11 +634,25 @@ static void ubx_task(void *arg)
     switch_baud();
 
     s_state = "configure";
-#if WANT_TMODE == 1
-    portENTER_CRITICAL(&s_lock);
-    s_survey.min_dur_s = CONFIG_PTP_UBX_SURVEY_MIN_S;
-    portEXIT_CRITICAL(&s_lock);
-#endif
+    switch (gnss_effective_position(&s_fx, &s_fy, &s_fz))
+    {
+    case GNSS_POS_FIXED:
+        s_tmode = 2;
+        ESP_LOGI(TAG, "time mode: fixed position %.4f,%.4f,%.4f", s_fx, s_fy, s_fz);
+        break;
+    case GNSS_POS_NONE:
+        s_tmode = 0;
+        break;
+    default:
+        s_tmode = 1;
+        break;
+    }
+    if (s_tmode == 1)
+    {
+        portENTER_CRITICAL(&s_lock);
+        s_survey.min_dur_s = CFG_I(GNSS_SVIN_S);
+        portEXIT_CRITICAL(&s_lock);
+    }
     for (int pass = 0; pass < 2; pass++)
     {
         int changed = 0;
@@ -666,7 +664,8 @@ static void ubx_task(void *arg)
         vTaskDelay(pdMS_TO_TICKS(300));
     }
 
-#if WANT_TMODE == 1
+    if (s_tmode == 1)
+    {
     s_state = "survey";
     int64_t last_log = 0;
     while (1)
@@ -677,6 +676,7 @@ static void ubx_task(void *arg)
         {
             ESP_LOGI(TAG, "survey-in complete: %lu s, %lu obs, mean accuracy %.3f m",
                      (unsigned long)s.dur_s, (unsigned long)s.obs, s.mean_acc_m);
+            gnss_survey_result(s.x, s.y, s.z, s.mean_acc_m);
             break;
         }
         int64_t now = esp_timer_get_time() / 1000;
@@ -688,7 +688,7 @@ static void ubx_task(void *arg)
         }
         vTaskDelay(pdMS_TO_TICKS(1000));
     }
-#endif
+    }
     s_state = "ready";
     g_timing_config_ok = true;
     ESP_LOGI(TAG, "configuration complete");

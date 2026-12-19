@@ -1,20 +1,13 @@
-# Only the selected GNSS configurator is built (both define the shared
-# initialization_sequence_done / g_timing_* symbols), see gnss_module.h.
-if(CONFIG_PTP_GNSS_LG290P)
-    set(GNSS_SRC "lg290p_timing.c")
-elseif(CONFIG_PTP_GNSS_ZEDF9P)
-    set(GNSS_SRC "ubx_timing.c")
-else()
-    set(GNSS_SRC "allystar_timing.c")
-endif()
-
 idf_component_register(
     SRCS
         "main.c"
         "settings.c"
+        "gnss_module.c"
+        "ubx_timing.c"
+        "lg290p_timing.c"
+        "allystar_timing.c"
         "cli.c"
         "cli_ssh.c"
-        "${GNSS_SRC}"
     INCLUDE_DIRS "."
     EMBED_TXTFILES "settings.html"
     REQUIRES

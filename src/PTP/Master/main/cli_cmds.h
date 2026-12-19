@@ -23,14 +23,7 @@ static void cli_fmt_duration(char *out, size_t n, int64_t s)
 
 static const char *cli_gnss_state(void)
 {
-    const char *err = g_timing_error_step;
-#if CONFIG_PTP_GNSS_LG290P
-    return err ? "error" : lg290p_state();
-#elif CONFIG_PTP_GNSS_ZEDF9P
-    return err ? "error" : ubx_state();
-#else
-    return err ? "error" : (g_timing_config_ok ? "ready" : (initialization_sequence_done ? "done" : "configure"));
-#endif
+    return gnss_state();
 }
 
 static int cmd_status(cli_session_t *s, int argc, char **argv)
@@ -58,7 +51,7 @@ static int cmd_status(cli_session_t *s, int argc, char **argv)
         localtime_r(&t, &tl);
         strftime(utc, sizeof(utc), "%Y-%m-%d %H:%M:%S %Z", &tl);
     }
-    cli_printf(s, "gnss       %s %s, %s, %u sats used, fix %s, time %s%s\n", GNSS_MODULE_NAME, cli_gnss_state(),
+    cli_printf(s, "gnss       %s %s, %s, %u sats used, fix %s, time %s%s\n", gnss_module_name(), cli_gnss_state(),
                g_gnss_valid && age < 3 ? "valid" : "no valid time", (unsigned)g_gnss_sv_used,
                g_gnss_fix_mode == 3 ? "3D" : (g_gnss_fix_mode == 2 ? "2D" : "none"), utc,
                age > 3 && last ? " (stale)" : "");
@@ -88,24 +81,31 @@ static int cmd_status(cli_session_t *s, int argc, char **argv)
 static int cmd_gnss(cli_session_t *s, int argc, char **argv)
 {
     const char *err = g_timing_error_step;
-    cli_printf(s, "module     %s, state %s%s%s\n", GNSS_MODULE_NAME, cli_gnss_state(), err ? ", failed at " : "",
+    cli_printf(s, "module     %s, state %s%s%s\n", gnss_module_name(), cli_gnss_state(), err ? ", failed at " : "",
                err ? err : "");
-#if CONFIG_PTP_GNSS_LG290P
-    lg290p_survey_t sv;
-    lg290p_get_survey(&sv);
-    cli_printf(s, "firmware   %s, %" PRIu32 " baud\n", lg290p_version(), lg290p_baud());
-    cli_printf(s, "survey     valid %d, %" PRIu32 "/%" PRIu32 " observations, mean accuracy %.2f m\n", sv.valid,
-               sv.obs, sv.cfg_dur, sv.mean_acc_m);
-#elif CONFIG_PTP_GNSS_ZEDF9P
-    ubx_survey_t sv;
-    ubx_get_survey(&sv);
-    cli_printf(s, "firmware   %s, %" PRIu32 " baud\n", ubx_version(), ubx_baud());
-    cli_printf(s, "survey     %s, %" PRIu32 "/%" PRIu32 " s, %" PRIu32 " observations, mean accuracy %.2f m\n",
-               sv.valid == 2 ? "valid" : (sv.valid == 1 ? "in progress" : "-"), sv.dur_s, sv.min_dur_s, sv.obs,
-               sv.mean_acc_m);
-#else
-    cli_printf(s, "baud       %" PRIu32 "\n", allystar_timing_baud());
-#endif
+    cli_printf(s, "uart       %" PRIu32 " baud%s%s\n", gnss_baud(), gnss_version()[0] ? ", firmware " : "",
+               gnss_version());
+    double px, py, pz;
+    gnss_pos_mode_t pm = gnss_effective_position(&px, &py, &pz);
+    if (pm == GNSS_POS_FIXED)
+        cli_printf(s, "position   fixed %.4f,%.4f,%.4f (ECEF m)\n", px, py, pz);
+    else
+        cli_printf(s, "position   %s\n", pm == GNSS_POS_NONE ? "navigation mode" : "survey");
+    if (gnss_module() == GNSS_MOD_LG290P)
+    {
+        lg290p_survey_t sv;
+        lg290p_get_survey(&sv);
+        cli_printf(s, "survey     valid %d, %" PRIu32 "/%" PRIu32 " observations, mean accuracy %.2f m\n", sv.valid,
+                   sv.obs, sv.cfg_dur, sv.mean_acc_m);
+    }
+    else if (gnss_module() == GNSS_MOD_ZEDF9P && pm == GNSS_POS_SURVEY)
+    {
+        ubx_survey_t sv;
+        ubx_get_survey(&sv);
+        cli_printf(s, "survey     %s, %" PRIu32 "/%" PRIu32 " s, %" PRIu32 " observations, mean accuracy %.2f m\n",
+                   sv.valid == 2 ? "valid" : (sv.valid == 1 ? "in progress" : "-"), sv.dur_s, sv.min_dur_s,
+                   sv.obs, sv.mean_acc_m);
+    }
     cli_printf(s, "fix        %s, %u sats used, PDOP %.2f HDOP %.2f VDOP %.2f\n",
                g_gnss_fix_mode == 3 ? "3D" : (g_gnss_fix_mode == 2 ? "2D" : "none"), (unsigned)g_gnss_sv_used,
                g_gnss_pdop_x100 / 100.0, g_gnss_hdop_x100 / 100.0, g_gnss_vdop_x100 / 100.0);

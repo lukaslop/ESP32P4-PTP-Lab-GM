@@ -47,11 +47,15 @@ typedef struct
     uint32_t dur_s;     /* survey-in duration so far */
     uint32_t min_dur_s; /* configured minimum duration */
     float mean_acc_m;   /* mean position accuracy */
+    double x, y, z;     /* mean ECEF position so far (m) */
     int64_t age_ms;     /* since last NAV-SVIN, -1 = never */
 } ubx_survey_t;
 
 void initialize_ubx_timing_service(ubx_timing_error_cb_t error_callback);
 void ubx_timing_feed_data(const uint8_t *buffer, size_t length);
+/* Detection (gnss_module.c): does a u-blox receiver answer MON-VER at the
+ * current UART rate? */
+bool ubx_probe(void);
 
 const char *ubx_state(void);   /* detect / configure / survey / ready / no-response / error */
 const char *ubx_version(void); /* e.g. "HPG 1.32", "" until known */

@@ -39,7 +39,7 @@ menu "PTP Grandmaster Configuration"
 
     choice PTP_PPS_CAPTURE
         prompt "PPS edge capture timer"
-        default PTP_PPS_CAPTURE_GPTIMER
+        default PTP_PPS_CAPTURE_MCPWM
         help
             Hardware timer that latches the PPS edge. The ISR then maps the
             latched tick count to PHC time (16 averaged bracketed reads), so
@@ -105,22 +105,6 @@ menu "PTP Grandmaster Configuration"
         range 32 44
         default 32
 
-    choice PTP_GNSS_MODULE
-        prompt "GNSS receiver"
-        default PTP_GNSS_TAU1201
-        help
-            Which GNSS module is connected to UART1 (module TX ->
-            PTP_GNSS_RX_GPIO, module RX <- PTP_GNSS_TX_GPIO, PPS -> GPIO20). Selects the configurator that
-            puts the module into timing operation at boot.
-
-        config PTP_GNSS_TAU1201
-            bool "Allystar TAU1201"
-        config PTP_GNSS_LG290P
-            bool "Quectel LG290P"
-        config PTP_GNSS_ZEDF9P
-            bool "u-blox ZED-F9P (UBX, TIM-TP sawtooth correction)"
-    endchoice
-
     config PTP_GNSS_RX_GPIO
         int "GNSS UART RX GPIO (module TX)"
         range 0 54
@@ -130,135 +114,6 @@ menu "PTP Grandmaster Configuration"
         int "GNSS UART TX GPIO (module RX)"
         range 0 54
         default 33
-
-    config PTP_GNSS_BAUD
-        int "GNSS UART baud rate"
-        default 921600 if PTP_GNSS_LG290P
-        default 921600 if PTP_GNSS_ZEDF9P
-        default 460800
-        help
-            Target rate. At boot the firmware finds the module's current rate
-            (this value first, then the common rates), switches the module to
-            this rate if it differs, and falls back to the old rate if the
-            module does not answer at the new one.
-            LG290P: the new rate is saved in the module; supported 9600,
-            115200, 230400, 460800, 921600.
-            TAU1201: switched in RAM only (CFG-PRT, not saved), like the rest
-            of its configuration; factory default 115200.
-
-    choice PTP_LG290P_POSITION
-        prompt "LG290P antenna position"
-        depends on PTP_GNSS_LG290P
-        default PTP_LG290P_POS_SURVEY
-        help
-            A timing receiver with a known antenna position only has to solve
-            for time, which makes the PPS more accurate. Survey-in and fixed
-            position put the module into base-station mode (required by
-            PQTMCFGSVIN); the firmware re-enables NMEA and turns RTCM off.
-
-        config PTP_LG290P_POS_SURVEY
-            bool "Survey-in at every start"
-        config PTP_LG290P_POS_FIXED
-            bool "Fixed position (ECEF coordinates)"
-        config PTP_LG290P_POS_ROVER
-            bool "None (rover / navigation mode)"
-    endchoice
-
-    config PTP_LG290P_SURVEY_MIN_S
-        int "LG290P survey-in: minimum observations (s at 1 Hz)"
-        depends on PTP_LG290P_POS_SURVEY
-        range 1 86400
-        default 1800
-
-    config PTP_LG290P_SURVEY_ACC_CM
-        int "LG290P survey-in: 3D accuracy limit in cm (0 = none)"
-        depends on PTP_LG290P_POS_SURVEY
-        range 0 100000
-        default 0
-        help
-            Survey-in only completes when the mean position accuracy is below
-            this limit. 0 = only the minimum observation count matters.
-
-    config PTP_LG290P_FIXED_ECEF
-        string "LG290P fixed position: ECEF X,Y,Z in metres"
-        depends on PTP_LG290P_POS_FIXED
-        default ""
-        help
-            WGS84 ECEF coordinates, e.g. "4012345.1234,512345.5678,4912345.9012".
-            After a survey-in the log prints the surveyed value in this format.
-
-    config PTP_LG290P_ELEV_MASK
-        int "LG290P elevation mask (degrees)"
-        depends on PTP_GNSS_LG290P
-        range 0 60
-        default 10
-        help
-            Satellites below this elevation are not used (module default 5).
-            Low satellites are the main source of multipath errors.
-
-    choice PTP_UBX_POSITION
-        prompt "ZED-F9P antenna position (time mode)"
-        depends on PTP_GNSS_ZEDF9P
-        default PTP_UBX_POS_SURVEY
-
-        config PTP_UBX_POS_SURVEY
-            bool "Survey-in at every start"
-        config PTP_UBX_POS_FIXED
-            bool "Fixed position (ECEF coordinates)"
-        config PTP_UBX_POS_NONE
-            bool "None (navigation mode)"
-    endchoice
-
-    config PTP_UBX_SURVEY_MIN_S
-        int "ZED-F9P survey-in: minimum duration (s)"
-        depends on PTP_UBX_POS_SURVEY
-        range 1 86400
-        default 1800
-
-    config PTP_UBX_SURVEY_ACC_CM
-        int "ZED-F9P survey-in: position accuracy limit (cm)"
-        depends on PTP_UBX_POS_SURVEY
-        range 1 100000
-        default 200
-        help
-            The survey completes when both the minimum duration has passed
-            and the mean position accuracy is below this limit.
-
-    config PTP_UBX_FIXED_ECEF
-        string "ZED-F9P fixed position: ECEF X,Y,Z in metres"
-        depends on PTP_UBX_POS_FIXED
-        default ""
-
-    config PTP_UBX_ELEV_MASK
-        int "ZED-F9P elevation mask (degrees)"
-        depends on PTP_GNSS_ZEDF9P
-        range 0 60
-        default 10
-
-    choice PTP_UBX_QERR
-        prompt "ZED-F9P PPS sawtooth (qErr) correction"
-        depends on PTP_GNSS_ZEDF9P
-        default PTP_UBX_QERR_AUTO
-        help
-            UBX-TIM-TP reports the quantisation error of every pulse. The
-            interface description does not state the sign convention: AUTO
-            measures both (and uncorrected) and applies whichever variant
-            has the lowest second-to-second noise.
-
-        config PTP_UBX_QERR_AUTO
-            bool "Automatic"
-        config PTP_UBX_QERR_PLUS
-            bool "offset + qErr"
-        config PTP_UBX_QERR_MINUS
-            bool "offset - qErr"
-        config PTP_UBX_QERR_OFF
-            bool "Off"
-    endchoice
-
-    config PTP_LG290P_PPS_FIX_ONLY
-        bool "LG290P: PPS only with a valid fix"
-        depends on PTP_GNSS_LG290P
-        default y
 
     config PTP_G8275_1_ENABLE
         bool "Serve ITU-T G.8275.1 (Layer-2 multicast, full on-path support)"
