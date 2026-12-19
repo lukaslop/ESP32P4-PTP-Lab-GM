@@ -110,6 +110,18 @@ static int cmd_gnss(cli_session_t *s, int argc, char **argv)
                g_gnss_fix_mode == 3 ? "3D" : (g_gnss_fix_mode == 2 ? "2D" : "none"), (unsigned)g_gnss_sv_used,
                g_gnss_pdop_x100 / 100.0, g_gnss_hdop_x100 / 100.0, g_gnss_vdop_x100 / 100.0);
     cli_printf(s, "TAI-UTC    %d s\n", g_utc_offset);
+    if (g_pos_ms)
+    {
+        portENTER_CRITICAL(&g_pos_lock);
+        double lat = g_pos_lat, lon = g_pos_lon, alt = g_pos_alt_m;
+        float hacc = g_pos_hacc_m;
+        portEXIT_CRITICAL(&g_pos_lock);
+        cli_printf(s, "position   %.7f %c, %.7f %c, %.1f m above sea level", fabs(lat), lat < 0 ? 'S' : 'N', fabs(lon),
+                   lon < 0 ? 'W' : 'E', alt);
+        if (hacc >= 0)
+            cli_printf(s, ", +-%.2f m", hacc);
+        cli_printf(s, "\n");
+    }
     gnss_integrity_t gi;
     gnss_integrity_get(&gi);
     static const char *const js[] = {"not monitored", "ok", "warning", "critical"};

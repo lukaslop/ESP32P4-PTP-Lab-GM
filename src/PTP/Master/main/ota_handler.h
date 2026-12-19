@@ -162,7 +162,7 @@ static esp_err_t ota_check_basic_auth(httpd_req_t *req)
 challenge:
     httpd_resp_set_status(req, "401 Unauthorized");
     httpd_resp_set_hdr(req, "WWW-Authenticate",
-                       "Basic realm=\"PTP Master OTA\"");
+                       "Basic realm=\"PTP grandmaster\"");
     httpd_resp_set_type(req, "text/plain");
     httpd_resp_sendstr(req, "Authentication required.\n");
     return ESP_FAIL;

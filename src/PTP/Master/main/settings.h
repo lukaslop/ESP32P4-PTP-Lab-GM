@@ -80,6 +80,9 @@ typedef enum
       "IPv6 gateway", "Router for other prefixes (usually its fe80:: link-local address). Empty: only on-link.")  \
     X(NET_IPV6_DNS, "net.ipv6_dns", "n_v6d", ST_STR, 0, "", 0, 45, NULL, SF_REBOOT | SF_NET, "network",              \
       "IPv6 DNS server", "Optional, static mode.")                                                                \
+    X(NET_ROUTES, "net.routes", "n_rt", ST_STR, 0, "", 0, 250, NULL, SF_REBOOT | SF_NET, "network", "Static routes",                 \
+      "Comma-separated '<prefix> via <gateway>', IPv4 or IPv6, e.g. '10.1.0.0/16 via 10.20.111.5, "               \
+      "2001:db8:1::/48 via fe80::1'. Used before the default gateway.")                                           \
     X(TIME_TZ, "time.tz", "t_tz", ST_STR, 0, "UTC0", 1, 63, NULL, 0, "time", "Time zone",                         \
       "POSIX TZ string for the display and the web page, e.g. CET-1CEST,M3.5.0,M10.5.0/3. PTP itself is always TAI.") \
     X(PTP_PRIO1, "ptp.priority1", "p_pr1", ST_INT, 128, NULL, 0, 255, NULL, 0, "ptp", "Priority 1",               \
@@ -128,6 +131,14 @@ typedef enum
     X(WEB_HTTPS, "web.https", "w_tls", ST_ENUM, 0, NULL, 0, 2, "on|off|only", SF_REBOOT, "system", "HTTPS",            \
       "on: web UI also on https:// (self-signed certificate, check its fingerprint). only: http:// redirects to "  \
       "https://. off: HTTP only.")                                                                                 \
+    X(WEB_AUTH, "web.auth", "w_auth", ST_BOOL, 0, NULL, 0, 1, NULL, 0, "security", "Password for the whole web UI",  \
+      "On: the status page, its APIs and /metrics also need the admin login (Prometheus: basic_auth). "           \
+      "Off: only settings, OTA and reboot need it.")                                                               \
+    X(ACL_ALLOW, "acl.allow", "a_allow", ST_STR, 0, "", 0, 250, NULL, 0, "security", "Allowed clients",              \
+      "Comma-separated IPv4/IPv6 addresses or prefixes (e.g. '10.20.111.0/24, 2001:db8::/32'). If set, only "     \
+      "these clients reach web, HTTPS, SSH, NTP and G.8275.2. Empty: everyone (minus acl.deny).")                 \
+    X(ACL_DENY, "acl.deny", "a_deny", ST_STR, 0, "", 0, 250, NULL, 0, "security", "Denied clients",                  \
+      "Comma-separated addresses or prefixes that never get an answer from these services. Checked first.")      \
     X(LOG_LEVEL, "log.level", "l_lvl", ST_ENUM, 1, NULL, 0, CONFIG_LOG_MAXIMUM_LEVEL, "none|error|warn|info|debug", \
       0, "system", "Console log level", "Messages on the serial console. error: only problems.")                \
     X(SSH_EN, "ssh.enable", "s_en", ST_BOOL, 1, NULL, 0, 1, NULL, SF_REBOOT, "system", "SSH CLI",                   \
@@ -282,6 +293,11 @@ void settings_get(int idx, char *out, size_t n);
  * write them all, or none. keys/values are parallel arrays of text values
  * (bool: true/false/1/0, enum: option name, gpio: number or "none").
  * Returns ESP_OK, or ESP_ERR_INVALID_ARG with a message in err. */
+struct sockaddr;
+/* Like settings_set_batch, from a network client: refuses ACL changes that
+ * would lock that client out. */
+esp_err_t settings_set_batch_from(const char *const *keys, const char *const *values, int n,
+                                  const struct sockaddr *client, char *err, size_t errlen);
 esp_err_t settings_set_batch(const char *const *keys, const char *const *values, int n,
                              char *err, size_t errlen);
 esp_err_t settings_reset(const char *key); /* NULL: all (factory reset, not the network guard) */

@@ -3,6 +3,7 @@
  * ============================================================================ */
 #include "cli.h"
 #include "settings.h"
+#include "lwip/sockets.h"
 
 #include <stdio.h>
 #include <stdarg.h>
@@ -224,6 +225,28 @@ static void print_setting(cli_session_t *s, int i, bool verbose)
     cli_printf(s, "%s = %s\n", settings_key(i), v[0] ? v : "\"\"");
 }
 
+/* The SSH client's address (origin "ssh <ip>") for the ACL lockout check;
+ * NULL on the serial console. */
+static const struct sockaddr *cli_peer_sa(cli_session_t *s, struct sockaddr_storage *ssp)
+{
+    struct sockaddr_storage *const ss_ = ssp;
+#define ss (*ss_)
+    if (!s->remote || !s->origin || strncmp(s->origin, "ssh ", 4))
+        return NULL;
+    memset(&ss, 0, sizeof(ss));
+    struct sockaddr_in *a4 = (struct sockaddr_in *)&ss;
+    struct sockaddr_in6 *a6 = (struct sockaddr_in6 *)&ss;
+    if (inet_pton(AF_INET, s->origin + 4, &a4->sin_addr) == 1)
+        a4->sin_family = AF_INET;
+    else if (inet_pton(AF_INET6, s->origin + 4, &a6->sin6_addr) == 1)
+        a6->sin6_family = AF_INET6;
+    else
+        return NULL;
+    return (struct sockaddr *)&ss;
+#undef ss
+}
+#define cli_peer(s) cli_peer_sa(s, &(struct sockaddr_storage){0})
+
 static int cmd_config(cli_session_t *s, int argc, char **argv)
 {
     char err[200];
@@ -287,7 +310,7 @@ static int cmd_config(cli_session_t *s, int argc, char **argv)
             keys[k] = argv[2 + 2 * k];
             vals[k] = argv[3 + 2 * k];
         }
-        if (settings_set_batch(keys, vals, n, err, sizeof(err)) != ESP_OK)
+        if (settings_set_batch_from(keys, vals, n, cli_peer(s), err, sizeof(err)) != ESP_OK)
         {
             cli_printf(s, "not saved: %s\n", err);
             return 1;
@@ -373,7 +396,7 @@ static int cmd_config(cli_session_t *s, int argc, char **argv)
             }
         if (n < 0)
             cli_printf(s, "not a flat JSON object\n");
-        else if (settings_set_batch(keys, vals, n, err, sizeof(err)) != ESP_OK)
+        else if (settings_set_batch_from(keys, vals, n, cli_peer(s), err, sizeof(err)) != ESP_OK)
             cli_printf(s, "not imported: %s\n", err);
         else
             cli_printf(s, "imported %d setting(s).%s\n", n,

@@ -12,6 +12,7 @@
 #include "esp_netif_net_stack.h"
 #include "lwip/ip6_addr.h"
 #include "lwip/inet.h"
+#include "access.h"
 
 static const char *TAG = "NET6";
 
@@ -41,7 +42,12 @@ static bool in_prefix(const ip6_addr_t *a, const ip6_addr_t *p, int plen)
 const ip6_addr_t *lwip_hook_nd6_get_gw(struct netif *netif, const ip6_addr_t *dest)
 {
     (void)netif;
-    if (!s_static_gw || ip6_addr_islinklocal(dest) || ip6_addr_ismulticast(dest) || in_prefix(dest, &s_pfx6, s_plen))
+    if (ip6_addr_islinklocal(dest) || ip6_addr_ismulticast(dest))
+        return NULL;
+    const ip6_addr_t *r = access_route6(dest); /* net.routes */
+    if (r)
+        return r;
+    if (!s_static_gw || in_prefix(dest, &s_pfx6, s_plen))
         return NULL;
     return &s_gw6;
 }

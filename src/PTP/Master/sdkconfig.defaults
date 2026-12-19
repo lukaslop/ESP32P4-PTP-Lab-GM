@@ -74,3 +74,5 @@ CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
 # IPv6 SLAAC (net.ipv6 auto) and the static IPv6 gateway hook (main/netsvc.c)
 CONFIG_LWIP_IPV6_AUTOCONFIG=y
 CONFIG_LWIP_HOOK_ND6_GET_GW_CUSTOM=y
+# Client ACL on IPv6 input (main/access.c)
+CONFIG_LWIP_HOOK_IP6_INPUT_CUSTOM=y

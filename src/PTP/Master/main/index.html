@@ -514,8 +514,11 @@
         <div class="row"><span class="icon">&#x1F4E1;</span>
           <span class="label">Receiver<span class="hint">detected automatically</span></span>
           <span class="value" id="v_gnss_mod">&mdash;</span></div>
+        <div class="row"><span class="icon">&#x1F30D;</span>
+          <span class="label">Position<span class="hint">from the receiver</span></span>
+          <span class="value" id="v_gnss_latlon">&mdash;</span></div>
         <div class="row"><span class="icon">&#x1F4CD;</span>
-          <span class="label">Antenna position<span class="hint">gnss.position</span></span>
+          <span class="label">Antenna position mode<span class="hint">gnss.position</span></span>
           <span class="value" id="v_gnss_pos">&mdash;</span></div>
         <div class="row"><span class="icon">&#x1F50C;</span>
           <span class="label">Antenna</span>
@@ -918,6 +921,19 @@ function render(d) {
   }
   setText("v_tai", "+" + (d.tai_offset != null ? d.tai_offset : "?") + " s");
   renderGnssModule(d.gnss_module, d.gnss_integrity);
+  const gp = d.gnss_geom && d.gnss_geom.pos;
+  const ll = $("v_gnss_latlon");
+  if (ll) {
+    if (gp) {
+      const lat = Math.abs(gp.lat).toFixed(6) + "\u00B0" + (gp.lat < 0 ? "S" : "N");
+      const lon = Math.abs(gp.lon).toFixed(6) + "\u00B0" + (gp.lon < 0 ? "W" : "E");
+      const url = "https://www.openstreetmap.org/?mlat=" + gp.lat.toFixed(6) + "&mlon=" + gp.lon.toFixed(6) + "#map=17/" +
+                  gp.lat.toFixed(6) + "/" + gp.lon.toFixed(6);
+      ll.innerHTML = '<a href="' + url + '" target="_blank" rel="noopener">' + lat + " " + lon + "</a> \u00B7 " +
+                     gp.alt_m.toFixed(1) + " m" + (gp.hacc_m >= 0 ? " \u00B7 \u00B1" + gp.hacc_m.toFixed(2) + " m" : "") +
+                     (gp.age_s > 5 ? " \u00B7 " + gp.age_s + " s old" : "");
+    } else ll.textContent = "no fix yet";
+  }
   const hm = d.holdover_model;
   if (hm) setText("v_hmodel", !hm.enabled ? "off" :
       (hm.bins ? hm.bins + " bins " + hm.t_min_c + "\u2013" + hm.t_max_c + " \u00B0C" +

@@ -6,6 +6,7 @@ idf_component_register(
         "holdover_model.c"
         "https_cert.c"
         "netsvc.c"
+        "access.c"
         "ubx_timing.c"
         "lg290p_timing.c"
         "allystar_timing.c"
@@ -51,3 +52,9 @@ else()
     message(WARNING "${OTA_PASSWORD_FILE} not found: network OTA (/api/ota) is DISABLED in this build. "
                     "Create it with the OTA password (or user:password) before flashing, or you will need USB to update.")
 endif()
+
+# Extra lwIP hooks (static IPv4 routes, client ACL on IPv4 input): the header
+# is included by lwIP's own lwip_default_hooks.h. Implementation in access.c.
+idf_component_get_property(lwip_lib lwip COMPONENT_LIB)
+target_compile_definitions(${lwip_lib} PRIVATE "ESP_IDF_LWIP_HOOK_FILENAME=\"lwip_hooks.h\"")
+target_include_directories(${lwip_lib} PRIVATE "${CMAKE_CURRENT_LIST_DIR}")

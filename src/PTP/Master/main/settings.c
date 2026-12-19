@@ -18,6 +18,7 @@
 #include "esp_system.h"
 #include "driver/gpio.h"
 #include "lwip/ip6_addr.h"
+#include "access.h"
 
 static const char *TAG = "SETTINGS";
 #define NVS_NS "cfg"
@@ -278,6 +279,10 @@ static bool parse_value(int idx, const char *txt, int32_t *iv, char *sv, size_t 
                 return false;
             }
         }
+        if ((idx == CFG_ACL_ALLOW || idx == CFG_ACL_DENY) && !access_check_list(txt, err, errlen))
+            return false;
+        if (idx == CFG_NET_ROUTES && !access_check_routes(txt, err, errlen))
+            return false;
         if (idx == CFG_GNSS_ECEF && l > 0)
         {
             extern bool gnss_parse_ecef(const char *s, double *x, double *y, double *z);
@@ -569,8 +574,15 @@ void settings_get(int idx, char *out, size_t n)
 }
 
 /* Checks across settings, on the complete candidate state. */
-static bool validate_all(const int32_t *iv, char *const *sv, char *err, size_t errlen)
+static bool validate_all(const int32_t *iv, char *const *sv, const struct sockaddr *client, char *err,
+                         size_t errlen)
 {
+    if (client && !acl_would_permit(sv[CFG_ACL_ALLOW], sv[CFG_ACL_DENY], client))
+    {
+        snprintf(err, errlen, "acl.allow / acl.deny would lock out this client (you): add your address to "
+                              "acl.allow or remove it from acl.deny");
+        return false;
+    }
     for (int a = 0; a < CFG_COUNT; a++)
     {
         if (k_defs[a].type != ST_GPIO || iv[a] < 0)
@@ -626,6 +638,12 @@ static bool validate_all(const int32_t *iv, char *const *sv, char *err, size_t e
 
 esp_err_t settings_set_batch(const char *const *keys, const char *const *values, int n, char *err, size_t errlen)
 {
+    return settings_set_batch_from(keys, values, n, NULL, err, errlen);
+}
+
+esp_err_t settings_set_batch_from(const char *const *keys, const char *const *values, int n,
+                                  const struct sockaddr *client, char *err, size_t errlen)
+{
     int32_t iv[CFG_COUNT];
     char *sv[CFG_COUNT];
     bool touched[CFG_COUNT] = {0};
@@ -678,7 +696,7 @@ esp_err_t settings_set_batch(const char *const *keys, const char *const *values,
         }
         touched[idx] = true;
     }
-    if (!validate_all(iv, sv, err, errlen))
+    if (!validate_all(iv, sv, client, err, errlen))
     {
         ret = ESP_ERR_INVALID_ARG;
         goto out;

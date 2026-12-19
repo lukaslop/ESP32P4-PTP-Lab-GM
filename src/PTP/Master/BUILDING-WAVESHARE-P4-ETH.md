@@ -152,5 +152,15 @@ PHY address 1, 50 MHz RMII clock in on GPIO50.
   on the default domain (`ptp` on the CLI, status page, metrics).
 - IPv6 (`net.ipv6`: SLAAC, static, off) for web, SSH and NTP; mDNS
   `<hostname>.local` (`net.mdns`).
+- Access control: `web.auth` puts the whole web UI (status page, APIs,
+  `/metrics`) behind the admin login. `acl.allow` / `acl.deny` (IPv4/IPv6
+  addresses or prefixes) filter clients of web, HTTPS, SSH, NTP and
+  G.8275.2 in lwIP's input hooks; a change that would lock out the client
+  making it is refused. Static routes: `net.routes`
+  (`<prefix> via <gateway>`, IPv4 and IPv6; applied after a reboot under the
+  network rollback guard). The lwIP hooks are in `main/lwip_hooks.h` /
+  `main/access.c`.
+- The GNSS position (lat/lon/height, accuracy) is shown on the status page and
+  in `gnss` on the CLI.
 - The page source is `main/index.html`; after editing it run
   `python3 tools/gen_status_page.py` to regenerate `main/status_page.h`.

@@ -643,6 +643,8 @@ static esp_err_t status_handler(httpd_req_t *req)
         off = web_append(buf, BUF_SZ, off, "\"tz\":{\"posix\":\"%s\",\"offset_s\":%ld,\"abbr\":\"%s\"},",
                          CFG_S(TIME_TZ), tz_off, tzname[lt.tm_isdst > 0 ? 1 : 0]);
         off = web_append(buf, BUF_SZ, off, "\"reset_reason\":\"%s\",", reset_reason_str(esp_reset_reason()));
+        off = web_append(buf, BUF_SZ, off, "\"acl\":{\"active\":%s,\"refused\":%" PRIu32 "},",
+                         acl_active() ? "true" : "false", acl_refused());
         {
             char v6[4][48];
             int n6 = netsvc_ipv6_addrs(g_eth_netif, v6, 4);
@@ -812,11 +814,25 @@ static esp_err_t status_handler(httpd_req_t *req)
             off = web_append(buf, BUF_SZ, off, "null},");
     }
 
-    /* GNSS fix geometry */
-    off = web_append(buf, BUF_SZ, off,
-        "\"gnss_geom\":{\"fix_mode\":%u,\"pdop\":%.2f,\"hdop\":%.2f,\"vdop\":%.2f}}",
-        (unsigned)g_gnss_fix_mode, g_gnss_pdop_x100 / 100.0, g_gnss_hdop_x100 / 100.0,
-        g_gnss_vdop_x100 / 100.0);
+    /* GNSS fix geometry and position */
+    {
+        portENTER_CRITICAL(&g_pos_lock);
+        double lat = g_pos_lat, lon = g_pos_lon, alt = g_pos_alt_m;
+        float hacc = g_pos_hacc_m;
+        int64_t pms = g_pos_ms;
+        portEXIT_CRITICAL(&g_pos_lock);
+        off = web_append(buf, BUF_SZ, off,
+            "\"gnss_geom\":{\"fix_mode\":%u,\"pdop\":%.2f,\"hdop\":%.2f,\"vdop\":%.2f,\"pos\":",
+            (unsigned)g_gnss_fix_mode, g_gnss_pdop_x100 / 100.0, g_gnss_hdop_x100 / 100.0,
+            g_gnss_vdop_x100 / 100.0);
+        if (pms)
+            off = web_append(buf, BUF_SZ, off,
+                "{\"lat\":%.7f,\"lon\":%.7f,\"alt_m\":%.2f,\"hacc_m\":%.2f,\"age_s\":%lld}",
+                lat, lon, alt, (double)hacc, (long long)((esp_timer_get_time() / 1000 - pms) / 1000));
+        else
+            off = web_append(buf, BUF_SZ, off, "null");
+        off = web_append(buf, BUF_SZ, off, "}}");
+    }
 
 
     /* web_append() saturates `off` at BUF_SZ-1 on truncation. Never send a
@@ -1442,7 +1458,10 @@ static esp_err_t settings_post_handler(httpd_req_t *req)
             n--;
             i--;
         }
-    esp_err_t e = settings_set_batch(keys, vals, n, err, sizeof(err));
+    struct sockaddr_storage peer;
+    socklen_t pl = sizeof(peer);
+    bool have_peer = getpeername(httpd_req_to_sockfd(req), (struct sockaddr *)&peer, &pl) == 0;
+    esp_err_t e = settings_set_batch_from(keys, vals, n, have_peer ? (struct sockaddr *)&peer : NULL, err, sizeof(err));
     free(body);
     if (e != ESP_OK)
         return settings_json_error(req, "400 Bad Request", err);
@@ -1653,6 +1672,25 @@ static esp_err_t reboot_handler(httpd_req_t *req)
  *  Returns the handle for advanced use, or NULL on failure.
  * --------------------------------------------------------------------------- */
 /* All handlers, registered on the HTTP and the HTTPS server alike. */
+/* web.auth: every handler goes through this gate (original handler in
+ * user_ctx). Without any admin credential there is nothing to check. */
+static esp_err_t web_auth_gate(httpd_req_t *req)
+{
+    if (CFG_I(WEB_AUTH) && settings_auth_configured() && ota_check_basic_auth(req) != ESP_OK)
+        return ESP_OK; /* 401 sent */
+    esp_err_t (*h)(httpd_req_t *) = req->user_ctx;
+    return h(req);
+}
+
+static esp_err_t web_register_gated(httpd_handle_t server, const httpd_uri_t *u)
+{
+    httpd_uri_t g = *u; /* httpd copies the struct */
+    g.handler = web_auth_gate;
+    g.user_ctx = (void *)u->handler;
+    return httpd_register_uri_handler(server, &g);
+}
+#define httpd_register_uri_handler(s, u) web_register_gated(s, u)
+
 static void web_register_handlers(httpd_handle_t server)
 {
     static const httpd_uri_t uri_root = {
@@ -1772,6 +1810,7 @@ static void web_register_handlers(httpd_handle_t server)
     httpd_register_uri_handler(server, &uri_gnss_cmd);
 
 }
+#undef httpd_register_uri_handler
 
 /* web.https = only: every HTTP request gets a redirect to the same path on
  * HTTPS. */
