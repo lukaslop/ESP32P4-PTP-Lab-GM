@@ -1329,8 +1329,19 @@ static void web_reboot_task(void *arg)
 extern const char settings_html_start[] asm("_binary_settings_html_start");
 extern const char settings_html_end[] asm("_binary_settings_html_end");
 
+/* Settings pages and APIs: always behind the admin login. Exception: a unit
+ * without any credential yet (the settings page is where one is set). */
+static esp_err_t settings_auth_gate(httpd_req_t *req)
+{
+    if (!settings_auth_configured())
+        return ESP_OK;
+    return ota_check_basic_auth(req);
+}
+
 static esp_err_t settings_page_handler(httpd_req_t *req)
 {
+    if (settings_auth_gate(req) != ESP_OK)
+        return ESP_FAIL;
     settings_net_confirm();
     httpd_resp_set_type(req, "text/html; charset=utf-8");
     httpd_resp_set_hdr(req, "Cache-Control", "no-cache, no-store, must-revalidate");
@@ -1364,12 +1375,16 @@ static esp_err_t settings_send_json(httpd_req_t *req, size_t (*fn)(char *, size_
 
 static esp_err_t settings_get_handler(httpd_req_t *req)
 {
+    if (settings_auth_gate(req) != ESP_OK)
+        return ESP_FAIL;
     settings_net_confirm();
     return settings_send_json(req, settings_schema_json, NULL);
 }
 
 static esp_err_t settings_export_handler(httpd_req_t *req)
 {
+    if (settings_auth_gate(req) != ESP_OK)
+        return ESP_FAIL;
     return settings_send_json(req, cli_export_json, "attachment; filename=\"ptp-master-settings.json\"");
 }
 
@@ -1580,6 +1595,8 @@ static esp_err_t log_level_handler(httpd_req_t *req)
  * --------------------------------------------------------------------------- */
 static esp_err_t ssh_get_handler(httpd_req_t *req)
 {
+    if (settings_auth_gate(req) != ESP_OK)
+        return ESP_FAIL;
     return settings_send_json(req, cli_ssh_json, NULL);
 }
 
