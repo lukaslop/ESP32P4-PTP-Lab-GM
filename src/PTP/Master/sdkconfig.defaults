@@ -11,8 +11,8 @@ CONFIG_ESP_NETIF_L2_TAP=y
 CONFIG_ESP_CONSOLE_SECONDARY_NONE=y
 CONFIG_SPI_FLASH_SUPPORT_BOYA_CHIP=y
 CONFIG_LWIP_MAX_HOSTNAME_LEN=32
-# httpd (8 open + listen + ctrl) + NTP + G.8275.2 + SSH (listen + 2 sessions)
-CONFIG_LWIP_MAX_SOCKETS=20
+# httpd (8 + listen + ctrl) + https (3 + listen + ctrl) + NTP + G.8275.2 + SSH (listen + 2)
+CONFIG_LWIP_MAX_SOCKETS=24
 # Quiet console: startup/bootloader only warnings; the app sets its level from
 # the setting log.level (default error) and can raise it up to info at runtime.
 CONFIG_BOOTLOADER_LOG_LEVEL_WARN=y

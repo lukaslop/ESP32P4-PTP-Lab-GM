@@ -112,12 +112,15 @@ static size_t web_append(char *buf, size_t cap, size_t off, const char *fmt, ...
     return off;
 }
 
-#include "ota_handler.h"   /* defines ota_upload_handler, ota_info_handler */
+#include "ota_handler.h"
+#include "esp_https_server.h"
+#include "https_cert.h"   /* defines ota_upload_handler, ota_info_handler */
 
 /* The static globals below are defined in main.c. They are referenced
  * directly because this header is included from main.c (single TU). */
 
 static const char *WEB_TAG = "WEB";
+static httpd_handle_t g_https_server = NULL; /* web.https, started by https_start() */
 
 /* ----------------------------------------------------------------------------
  *  GET /  --  serves the embedded HTML page
@@ -640,6 +643,9 @@ static esp_err_t status_handler(httpd_req_t *req)
         off = web_append(buf, BUF_SZ, off, "\"tz\":{\"posix\":\"%s\",\"offset_s\":%ld,\"abbr\":\"%s\"},",
                          CFG_S(TIME_TZ), tz_off, tzname[lt.tm_isdst > 0 ? 1 : 0]);
         off = web_append(buf, BUF_SZ, off, "\"reset_reason\":\"%s\",", reset_reason_str(esp_reset_reason()));
+        off = web_append(buf, BUF_SZ, off, "\"https\":{\"mode\":\"%s\",\"running\":%s,\"certificate\":\"%s\"},",
+                         CFG_I(WEB_HTTPS) == 0 ? "on" : (CFG_I(WEB_HTTPS) == 1 ? "off" : "only"),
+                         g_https_server ? "true" : "false", https_cert_fingerprint());
         off = web_append(buf, BUF_SZ, off, "\"settings\":{\"reboot_required\":%s,\"net_guard\":%s},",
                          settings_reboot_required() ? "true" : "false",
                          settings_net_guard_active() ? "true" : "false");
@@ -1630,36 +1636,9 @@ static esp_err_t reboot_handler(httpd_req_t *req)
  *
  *  Returns the handle for advanced use, or NULL on failure.
  * --------------------------------------------------------------------------- */
-static httpd_handle_t web_server_start(void)
+/* All handlers, registered on the HTTP and the HTTPS server alike. */
+static void web_register_handlers(httpd_handle_t server)
 {
-    httpd_handle_t server = NULL;
-    httpd_config_t config = HTTPD_DEFAULT_CONFIG();
-
-    /* The defaults are fine for the status page, but we need extra headroom
-     * for OTA uploads: a longer recv timeout (slow uploaders, ~3 MB images)
-     * and more URI handlers. */
-    config.server_port      = 80;
-    config.ctrl_port        = 32768;        /* default; explicit for clarity */
-    config.max_open_sockets = 8;            /* page polls 5 endpoints in parallel; needs CONFIG_LWIP_MAX_SOCKETS >= 11 (+1 NTP) */
-    config.max_uri_handlers = 32; /* settings, SSH keys, log */ /* +2: /api/gnss/raw, /api/gnss/cmd (LG290P) */           /* /, status, OTA x3, bmca x2, reboot, sats, clients, offsets, metrics (12 used) */
-    config.stack_size       = 8192;         /* OTA needs slightly more stack */
-    config.lru_purge_enable = true;
-    config.recv_wait_timeout = 30;          /* OTA: large uploads can pause */
-    config.send_wait_timeout = 10;
-
-    /* The httpd task itself never goes through task_create_tracked() (IDF
-     * creates it internally); register its stack size directly so the
-     * dashboard's task table shows a real stack_bytes instead of null. The
-     * task name is "httpd" (esp_http_server's httpd_os_thread_create). */
-
-    ESP_LOGI(WEB_TAG, "Starting HTTP server on port %d", config.server_port);
-    esp_err_t err = httpd_start(&server, &config);
-    if (err != ESP_OK)
-    {
-        ESP_LOGE(WEB_TAG, "httpd_start failed: %s", esp_err_to_name(err));
-        return NULL;
-    }
-
     static const httpd_uri_t uri_root = {
         .uri      = "/",
         .method   = HTTP_GET,
@@ -1775,6 +1754,120 @@ static httpd_handle_t web_server_start(void)
         .uri = "/api/gnss/cmd", .method = HTTP_GET, .handler = gnss_cmd_handler, .user_ctx = NULL};
     httpd_register_uri_handler(server, &uri_gnss_raw);
     httpd_register_uri_handler(server, &uri_gnss_cmd);
+
+}
+
+/* web.https = only: every HTTP request gets a redirect to the same path on
+ * HTTPS. */
+static esp_err_t https_redirect_handler(httpd_req_t *req)
+{
+    char host[64] = {0}, loc[640];
+    if (httpd_req_get_hdr_value_str(req, "Host", host, sizeof(host)) != ESP_OK)
+    {
+        esp_netif_ip_info_t ii = {0};
+        if (g_eth_netif)
+            esp_netif_get_ip_info(g_eth_netif, &ii);
+        snprintf(host, sizeof(host), IPSTR, IP2STR(&ii.ip));
+    }
+    char *colon = strchr(host, ':'); /* drop an explicit :80 */
+    if (colon && !strchr(colon + 1, ']'))
+        *colon = '\0';
+    snprintf(loc, sizeof(loc), "https://%s%s", host, req->uri);
+    httpd_resp_set_status(req, "301 Moved Permanently");
+    httpd_resp_set_hdr(req, "Location", loc);
+    return httpd_resp_send(req, NULL, 0);
+}
+
+static void web_register_redirect(httpd_handle_t server)
+{
+    static const httpd_uri_t r_get = {.uri = "/*", .method = HTTP_GET, .handler = https_redirect_handler};
+    static const httpd_uri_t r_post = {.uri = "/*", .method = HTTP_POST, .handler = https_redirect_handler};
+    httpd_register_uri_handler(server, &r_get);
+    httpd_register_uri_handler(server, &r_post);
+}
+
+/* ----------------------------------------------------------------------------
+ *  HTTPS (setting web.https: on = HTTP and HTTPS, only = HTTP redirects,
+ *  off). Same handlers on port 443, self-signed ECDSA certificate
+ *  (https_cert.c), made once GNSS time is valid on the first start.
+ * --------------------------------------------------------------------------- */
+static void https_start_task(void *arg)
+{
+    const char *crt = NULL, *key = NULL;
+    bool waited = false;
+    for (;;)
+    {
+        time_t utc = (g_gnss_valid && g_gnss_seconds > 1704067200LL) ? g_gnss_seconds : 0;
+        if (https_cert_get(utc, g_hostname[0] ? g_hostname : "ptp-grandmaster", &crt, &key))
+            break;
+        if (!waited)
+            ESP_LOGW(WEB_TAG, "HTTPS: waiting for GNSS time to create the certificate");
+        waited = true;
+        vTaskDelay(pdMS_TO_TICKS(5000));
+    }
+    httpd_ssl_config_t c = HTTPD_SSL_CONFIG_DEFAULT();
+    c.httpd.max_uri_handlers = 32;
+    c.httpd.max_open_sockets = 3;
+    c.httpd.recv_wait_timeout = 30;
+    c.httpd.send_wait_timeout = 10;
+    c.servercert = (const uint8_t *)crt;
+    c.servercert_len = strlen(crt) + 1;
+    c.prvtkey_pem = (const uint8_t *)key;
+    c.prvtkey_len = strlen(key) + 1;
+    c.port_secure = 443;
+    esp_err_t e = httpd_ssl_start(&g_https_server, &c);
+    if (e == ESP_OK)
+    {
+        web_register_handlers(g_https_server);
+        ESP_LOGW(WEB_TAG, "HTTPS on port 443, certificate %s", https_cert_fingerprint());
+    }
+    else
+        ESP_LOGE(WEB_TAG, "HTTPS start failed: %s", esp_err_to_name(e));
+    vTaskDelete(NULL);
+}
+
+static void https_start(void)
+{
+    if (CFG_I(WEB_HTTPS) != 1) /* 0 on, 1 off, 2 only */
+        xTaskCreate(https_start_task, "https_start", 6144, NULL, 2, NULL);
+}
+
+static httpd_handle_t web_server_start(void)
+{
+    httpd_handle_t server = NULL;
+    httpd_config_t config = HTTPD_DEFAULT_CONFIG();
+
+    /* The defaults are fine for the status page, but we need extra headroom
+     * for OTA uploads: a longer recv timeout (slow uploaders, ~3 MB images)
+     * and more URI handlers. */
+    config.server_port      = 80;
+    config.ctrl_port        = 32768;        /* default; explicit for clarity */
+    config.max_open_sockets = 8;            /* page polls 5 endpoints in parallel; needs CONFIG_LWIP_MAX_SOCKETS >= 11 (+1 NTP) */
+    config.max_uri_handlers = 32; /* settings, SSH keys, log */ /* +2: /api/gnss/raw, /api/gnss/cmd (LG290P) */           /* /, status, OTA x3, bmca x2, reboot, sats, clients, offsets, metrics (12 used) */
+    config.stack_size       = 8192;         /* OTA needs slightly more stack */
+    config.lru_purge_enable = true;
+    config.recv_wait_timeout = 30;          /* OTA: large uploads can pause */
+    config.send_wait_timeout = 10;
+    if (CFG_I(WEB_HTTPS) == 2)
+        config.uri_match_fn = httpd_uri_match_wildcard; /* redirect everything */
+
+    /* The httpd task itself never goes through task_create_tracked() (IDF
+     * creates it internally); register its stack size directly so the
+     * dashboard's task table shows a real stack_bytes instead of null. The
+     * task name is "httpd" (esp_http_server's httpd_os_thread_create). */
+
+    ESP_LOGI(WEB_TAG, "Starting HTTP server on port %d", config.server_port);
+    esp_err_t err = httpd_start(&server, &config);
+    if (err != ESP_OK)
+    {
+        ESP_LOGE(WEB_TAG, "httpd_start failed: %s", esp_err_to_name(err));
+        return NULL;
+    }
+
+    if (CFG_I(WEB_HTTPS) == 2)
+        web_register_redirect(server); /* web.https = only: HTTP just redirects */
+    else
+        web_register_handlers(server);
 
     ESP_LOGI(WEB_TAG, "HTTP server ready -- open http://<device-ip>/ in a browser");
     ESP_LOGI(WEB_TAG, "  GET  /            -> status page");

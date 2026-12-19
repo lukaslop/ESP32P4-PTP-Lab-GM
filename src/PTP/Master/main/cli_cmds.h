@@ -213,6 +213,8 @@ static int cmd_sys(cli_session_t *s, int argc, char **argv)
                (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
     cli_printf(s, "emac       %" PRIu32 " restarts\n", g_emac_restart_count);
     cli_printf(s, "reset      %s\n", reset_reason_str(esp_reset_reason()));
+    cli_printf(s, "https      %s%s%s\n", CFG_I(WEB_HTTPS) == 1 ? "off" : (g_https_server ? "port 443" : "not running yet"),
+               https_cert_fingerprint()[0] ? ", certificate " : "", https_cert_fingerprint());
     const esp_partition_t *rp = esp_ota_get_running_partition();
     cli_printf(s, "partition  %s, image %s%s\n", rp ? rp->label : "?", g_ota_img_state,
                esp_ota_check_rollback_is_possible() ? ", previous firmware available for rollback" : "");

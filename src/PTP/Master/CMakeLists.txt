@@ -20,3 +20,5 @@ target_compile_options(${wolfssl_lib} PRIVATE -std=gnu17)
 # wolfSSH) and ECDSA P-384/P-521 on top of the component's P-256. PUBLIC so
 # wolfSSH and main see the same wolfSSL configuration.
 target_compile_definitions(${wolfssl_lib} PUBLIC WOLFSSL_ED25519_STREAMING_VERIFY HAVE_ECC384 HAVE_ECC521)
+# Self-signed certificate for the HTTPS web UI (main/https_cert.c)
+target_compile_definitions(${wolfssl_lib} PUBLIC WOLFSSL_CERT_GEN WOLFSSL_CERT_EXT WOLFSSL_ALT_NAMES WOLFSSL_DER_TO_PEM)

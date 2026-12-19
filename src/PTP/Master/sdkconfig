@@ -1753,6 +1753,15 @@ CONFIG_HTTPD_SERVER_EVENT_POST_TIMEOUT=2000
 # end of HTTP Server
 
 #
+# ESP HTTPS server
+#
+# default:
+# CONFIG_ESP_HTTPS_SERVER_ENABLE is not set
+# default:
+# CONFIG_ESP_HTTPS_SERVER_CERT_SELECT_HOOK is not set
+# end of ESP HTTPS server
+
+#
 # Hardware Settings
 #
 # default:
@@ -2512,7 +2521,7 @@ CONFIG_LWIP_ND6=y
 # CONFIG_LWIP_ND6_SUPPORT_STATIC_ENTRIES is not set
 # default:
 # CONFIG_LWIP_FORCE_ROUTER_FORWARDING is not set
-CONFIG_LWIP_MAX_SOCKETS=20
+CONFIG_LWIP_MAX_SOCKETS=24
 # default:
 # CONFIG_LWIP_USE_ONLY_LWIP_SELECT is not set
 # default:

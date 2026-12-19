@@ -7384,6 +7384,7 @@ void app_main(void)
     cli_ssh_start();
 
     g_web_server = web_server_start();
+    https_start(); /* web.https: port 443, certificate once GNSS time is valid */
     ota_health_start(); /* new firmware: confirm once healthy, else roll back (ota_handler.h) */
     settings_net_guard_start(); /* roll back untested network settings if nobody reaches us */
 

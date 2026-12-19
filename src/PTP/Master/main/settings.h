@@ -112,6 +112,9 @@ typedef enum
     X(PPS_OUT_FREQ, "pps_out.freq", "p_ofrq", ST_ENUM, 0, NULL, 0, 14,                                              \
       "1pps|2|4|8|16|32|64|128|256|512|1024|2048|4096|8192|16384", SF_REBOOT, "calibration", "PPS output frequency", \
       "1pps: a short pulse at each full second. Other values (Hz): square wave locked to the clock.")             \
+    X(WEB_HTTPS, "web.https", "w_tls", ST_ENUM, 0, NULL, 0, 2, "on|off|only", SF_REBOOT, "system", "HTTPS",            \
+      "on: web UI also on https:// (self-signed certificate, check its fingerprint). only: http:// redirects to "  \
+      "https://. off: HTTP only.")                                                                                 \
     X(LOG_LEVEL, "log.level", "l_lvl", ST_ENUM, 1, NULL, 0, CONFIG_LOG_MAXIMUM_LEVEL, "none|error|warn|info|debug", \
       0, "system", "Console log level", "Messages on the serial console. error: only problems.")                \
     X(SSH_EN, "ssh.enable", "s_en", ST_BOOL, 1, NULL, 0, 1, NULL, SF_REBOOT, "system", "SSH CLI",                   \

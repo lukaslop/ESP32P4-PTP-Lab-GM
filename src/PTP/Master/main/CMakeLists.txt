@@ -4,6 +4,7 @@ idf_component_register(
         "settings.c"
         "gnss_module.c"
         "holdover_model.c"
+        "https_cert.c"
         "ubx_timing.c"
         "lg290p_timing.c"
         "allystar_timing.c"
@@ -21,7 +22,7 @@ idf_component_register(
         # peripherals & display
         driver esp_driver_gpio esp_driver_gptimer esp_driver_mcpwm esp_driver_tsens esp_driver_uart esp_hw_support u8g2 u8g2-hal-esp-idf
         # web
-        esp_http_server console
+        esp_http_server esp_https_server console
         # SSH CLI (GPLv3, see cli_ssh.h)
         wolfssh wolfssl
         # local components
