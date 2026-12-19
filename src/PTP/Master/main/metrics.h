@@ -246,6 +246,18 @@ static esp_err_t metrics_handler(httpd_req_t *req)
          g_pps_bracket_var_ns2 >= 0 ? sqrt((double)g_pps_bracket_var_ns2) : NAN);
     mw_g(w, "ptpgm_pps_hw_capture_fallbacks_total", "counter", "PPS edges without a valid hardware capture.", g_pps_hw_fallbacks);
     mw_g(w, "ptpgm_gnss_seconds_agree", "gauge", "Receiver second and PHC second agree.", g_seconds_agree ? 1 : 0);
+    {
+        gnss_integrity_t gi;
+        gnss_integrity_get(&gi);
+        mw_g(w, "ptpgm_gnss_trusted", "gauge", "GNSS passes the integrity checks (0: holding over).", gi.trusted ? 1 : 0);
+        mw_g(w, "ptpgm_gnss_integrity_events_total", "counter", "Integrity checks that started failing.", gi.events);
+        mw_g(w, "ptpgm_gnss_antenna_status", "gauge",
+             "Antenna: -1 unknown, 0 init, 1 don't know, 2 ok, 3 short, 4 open.", gi.ant_status);
+        mw_g(w, "ptpgm_gnss_jamming_state", "gauge", "-1 unknown, 0 off, 1 ok, 2 warning, 3 critical.", gi.jam_state);
+        mw_g(w, "ptpgm_gnss_jamming_indicator", "gauge", "CW jamming indicator 0-255 (-1 unknown).", gi.jam_ind);
+        mw_g(w, "ptpgm_gnss_spoofing_state", "gauge", "-1 unknown, 0 off, 1 none, 2 indicated, 3 multiple.",
+             gi.spoof_state);
+    }
     mw_g(w, "ptpgm_gnss_seconds_diff", "gauge", "Receiver second minus PHC second.", g_seconds_diff);
 
     /* ── GNSS ── */

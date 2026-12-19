@@ -498,6 +498,31 @@
       <div id="bmcaBody"><div class="bmca-empty">awaiting data&hellip;</div></div>
     </div>
 
+    <!-- GNSS RECEIVER -->
+    <div class="card col-12">
+      <div class="card-header"><h2>GNSS Receiver</h2><span class="badge" id="b_gnss">&mdash;</span></div>
+      <div class="rows">
+        <div class="row"><span class="icon">&#x1F4E1;</span>
+          <span class="label">Receiver<span class="hint">detected automatically</span></span>
+          <span class="value" id="v_gnss_mod">&mdash;</span></div>
+        <div class="row"><span class="icon">&#x1F4CD;</span>
+          <span class="label">Antenna position<span class="hint">gnss.position</span></span>
+          <span class="value" id="v_gnss_pos">&mdash;</span></div>
+        <div class="row"><span class="icon">&#x1F50C;</span>
+          <span class="label">Antenna</span>
+          <span class="value" id="v_gnss_ant">&mdash;</span></div>
+        <div class="row"><span class="icon">&#x1F4F6;</span>
+          <span class="label">Interference<span class="hint">jamming indicator 0&ndash;255</span></span>
+          <span class="value" id="v_gnss_jam">&mdash;</span></div>
+        <div class="row"><span class="icon">&#x1F6E1;&#xFE0F;</span>
+          <span class="label">Spoofing detection</span>
+          <span class="value" id="v_gnss_spoof">&mdash;</span></div>
+        <div class="row"><span class="icon">&#x2705;</span>
+          <span class="label">Integrity<span class="hint">gnss.integrity</span></span>
+          <span class="value" id="v_gnss_int">&mdash;</span></div>
+      </div>
+    </div>
+
     <!-- SATELLITES -->
     <div class="card col-12">
       <div class="card-header"><h2>Satellites</h2><span class="badge" id="b_sats">&mdash;</span></div>
@@ -547,6 +572,39 @@
 /* ─── Helpers ─── */
 const $ = (id) => document.getElementById(id);
 const fmtKB = (b) => (b/1024).toFixed(0) + " KB";
+
+/* GNSS receiver card: gnss_module + gnss_integrity from /api/status */
+function setCls(id, cls) { const e = $(id); if (e) e.className = "value" + (cls ? " " + cls : ""); }
+function renderGnssModule(m, g) {
+  if (!m) return;
+  const st = m.state || "?";
+  setText("b_gnss", m.name + " \u00B7 " + st);
+  setText("v_gnss_mod", m.name + (m.version ? " " + m.version : "") + (m.baud ? " \u00B7 " + m.baud + " baud" : "") +
+          " \u00B7 " + st + (m.error_step ? " (failed: " + m.error_step + ")" : ""));
+  setCls("v_gnss_mod", m.error_step ? "err" : (st === "ready" || st === "survey" ? "ok" : "warn"));
+  if (m.position) {
+    let t = m.position.mode + (m.position.setting !== m.position.mode ? " (setting " + m.position.setting + ")" : "");
+    if (m.position.ecef) t += " \u00B7 " + m.position.ecef.map(v => v.toFixed(2)).join(", ") + " m";
+    if (m.survey && m.position.mode === "survey")
+      t += " \u00B7 " + (m.survey.dur_s != null ? m.survey.dur_s + "/" + m.survey.min_dur_s + " s" : m.survey.obs + " obs") +
+           ", \u00B1" + m.survey.mean_acc_m.toFixed(2) + " m";
+    setText("v_gnss_pos", t);
+  }
+  if (!g) return;
+  const ant = g.antenna_status;
+  setText("v_gnss_ant", ant === "-" ? "not reported" : ant + (g.antenna_power ? " \u00B7 power " + g.antenna_power : ""));
+  setCls("v_gnss_ant", ant === "ok" ? "ok" : (ant === "short" || ant === "open" ? "err" : ""));
+  const js = ["not monitored", "ok", "warning", "critical"];
+  setText("v_gnss_jam", g.jamming_state < 0 ? "not reported" : js[g.jamming_state] + " \u00B7 " + g.jamming_indicator);
+  setCls("v_gnss_jam", g.jamming_state === 1 ? "ok" : (g.jamming_state === 2 ? "warn" : (g.jamming_state === 3 ? "err" : "")));
+  const ss = ["not monitored", "none indicated", "INDICATED", "INDICATED (multiple)"];
+  setText("v_gnss_spoof", g.spoofing_state < 0 ? "not reported" : ss[g.spoofing_state]);
+  setCls("v_gnss_spoof", g.spoofing_state === 1 ? "ok" : (g.spoofing_state >= 2 ? "err" : ""));
+  setText("v_gnss_int", (g.problem ? g.problem : "ok") + (g.trusted ? "" : " \u00B7 holding over") +
+          (g.position_deviation_m >= 0 ? " \u00B7 position \u0394 " + g.position_deviation_m + " m" : "") +
+          " \u00B7 " + g.events + " event" + (g.events === 1 ? "" : "s"));
+  setCls("v_gnss_int", !g.trusted ? "err" : (g.problem ? "warn" : "ok"));
+}
 
 function setText(id, val) {
   const el = $(id);
@@ -850,6 +908,7 @@ function render(d) {
     setText("v_utc", "\u2014");
   }
   setText("v_tai", "+" + (d.tai_offset != null ? d.tai_offset : "?") + " s");
+  renderGnssModule(d.gnss_module, d.gnss_integrity);
   if (d.config && d.config.ptp) {
     setText("v_sync_int", d.config.ptp.sync_interval_ms + " ms");
     setText("v_ann_int",  d.config.ptp.announce_interval_ms + " ms");

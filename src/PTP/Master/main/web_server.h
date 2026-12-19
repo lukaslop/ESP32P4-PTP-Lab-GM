@@ -723,6 +723,20 @@ static esp_err_t status_handler(httpd_req_t *req)
                 (long)ubx_tp_last_qerr_raw());
         }
         off = web_append(buf, BUF_SZ, off, "},");
+        gnss_integrity_t gi;
+        gnss_integrity_get(&gi);
+        static const char *const ap[] = {"off", "on", "unknown"};
+        off = web_append(buf, BUF_SZ, off,
+            "\"gnss_integrity\":{\"trusted\":%s,\"problem\":\"%s\",\"events\":%" PRIu32 ",\"mode\":\"%s\","
+            "\"antenna_status\":\"%s\",\"antenna_power\":%s%s%s,\"jamming_state\":%d,\"jamming_indicator\":%d,"
+            "\"spoofing_state\":%d,\"position_deviation_m\":%ld,\"step_hold_s\":%lld},",
+            gi.trusted ? "true" : "false", gi.problem, gi.events,
+            CFG_I(GNSS_INTEGRITY) == 0 ? "holdover" : (CFG_I(GNSS_INTEGRITY) == 1 ? "warn" : "off"),
+            gnss_ant_status_name(gi.ant_status), gi.ant_power >= 0 ? "\"" : "",
+            gi.ant_power >= 0 && gi.ant_power <= 2 ? ap[gi.ant_power] : "null", gi.ant_power >= 0 ? "\"" : "",
+            gi.jam_state, gi.jam_ind, gi.spoof_state, (long)gi.pos_dev_m,
+            gi.step_hold_until_ms > esp_timer_get_time() / 1000
+                ? (long long)((gi.step_hold_until_ms - esp_timer_get_time() / 1000) / 1000) : 0LL);
     }
     {
         eee_info_t e = g_eee;

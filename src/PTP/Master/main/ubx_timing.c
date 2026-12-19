@@ -77,6 +77,9 @@ static const char *TAG = "UBX";
 #define K_MSG_UBX_NAV_SAT 0x20910016u
 #define K_MSG_UBX_NAV_DOP 0x20910039u
 #define K_MSG_UBX_NAV_TIMEGPS 0x20910048u
+#define K_MSG_UBX_NAV_STATUS 0x2091001bu /* flags2: spoofing detection state */
+#define K_MSG_UBX_MON_RF 0x2091035au     /* antenna status, jamming indicator */
+#define K_ITFM_ENABLE 0x1041000du        /* interference (jamming) detection on */
 
 /* Time mode from the setting gnss.position (gnss_effective_position):
  * 0 off, 1 survey-in, 2 fixed. Decided once per configuration run. */
@@ -172,6 +175,32 @@ static void on_frame(uint8_t cls, uint8_t id, const uint8_t *p, uint16_t len)
         s_tp[s_tp_idx] = e;
         s_tp_idx = (s_tp_idx + 1) % 4;
         portEXIT_CRITICAL(&s_lock);
+        return;
+    }
+    if (cls == 0x01 && id == 0x03 && len >= 16) /* NAV-STATUS */
+    {
+        gnss_integrity_spoof((p[7] >> 3) & 0x03); /* flags2.spoofDetState */
+        return;
+    }
+    if (cls == 0x0A && id == 0x38 && len >= 4) /* MON-RF: one block per RF band */
+    {
+        int nb = p[1], ant = -1, pwr = -1, jam_state = -1, jam_ind = -1;
+        for (int b = 0; b < nb && 4 + 24 * (b + 1) <= len; b++)
+        {
+            const uint8_t *k = p + 4 + 24 * b;
+            int js = k[1] & 0x03, as = k[2], ap = k[3], ji = k[16];
+            /* worst band wins */
+            if (js > jam_state)
+                jam_state = js;
+            if (ji > jam_ind)
+                jam_ind = ji;
+            if (ant < 0 || as > ant)
+                ant = as;
+            if (pwr < 0)
+                pwr = ap;
+        }
+        if (nb > 0)
+            gnss_integrity_rf(ant, pwr, jam_state, jam_ind);
         return;
     }
     if (cls == 0x01 && (id == 0x07 || id == 0x35 || id == 0x04 || id == 0x20))
@@ -586,6 +615,10 @@ static bool configure(int *changed)
     ADD(K_MSG_NMEA_GBS, 0, false);
     ADD(K_MSG_NMEA_VLW, 0, false);
     ADD(K_MSG_UBX_TIM_TP, 1, true);
+    /* integrity (gnss_module.c): antenna / jamming, spoofing detection */
+    ADD(K_ITFM_ENABLE, 1, false);
+    ADD(K_MSG_UBX_NAV_STATUS, 1, false);
+    ADD(K_MSG_UBX_MON_RF, 1, false);
     ADD(K_MSG_UBX_NAV_SVIN, s_tmode == 1 ? 1 : 0, false);
     /* time mode */
     if (s_tmode == 1)

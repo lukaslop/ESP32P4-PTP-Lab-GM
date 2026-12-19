@@ -119,6 +119,15 @@ typedef enum
       "PPS sawtooth correction", "u-blox only: apply the qErr of UBX-TIM-TP to each PPS edge.")                   \
     X(GNSS_PPS_FIXONLY, "gnss.pps_fix_only", "gn_ppsf", ST_BOOL, 1, NULL, 0, 1, NULL, SF_REBOOT, "gnss",            \
       "PPS only with a fix", "LG290P only.")                                                                       \
+    X(GNSS_INTEGRITY, "gnss.integrity", "gn_int", ST_ENUM, 0, NULL, 0, 2, "holdover|warn|off", 0, "gnss",            \
+      "Integrity checks",                                                                                          \
+      "Spoofing reported by the receiver, position far from the known one, PPS time step while locked. "          \
+      "holdover: don't follow GNSS meanwhile. warn: only report.")                                                \
+    X(GNSS_POS_TOL, "gnss.pos_tolerance_m", "gn_ptol", ST_INT, 200, NULL, 10, 100000, NULL, 0, "gnss",             \
+      "Position tolerance (m)", "Reported position vs gnss.fixed_ecef (only checked without fixed-position mode).") \
+    X(GNSS_STEP_HOLD_S, "gnss.step_hold_s", "gn_shold", ST_INT, 600, NULL, 0, 86400, NULL, 0, "gnss",               \
+      "Hold over after a time step (s)",                                                                          \
+      "A PPS time step while locked is only accepted after this long. 0: re-acquire at once (as before).")        \
     X(PIN_GNSS_RX, "pin.gnss_rx", "g_rx", ST_GPIO, CONFIG_PTP_GNSS_RX_GPIO, NULL, 0, 0, NULL, SF_REBOOT, "pins",    \
       "GNSS RX (module TX)", NULL)                                                                                 \
     X(PIN_GNSS_TX, "pin.gnss_tx", "g_tx", ST_GPIO, CONFIG_PTP_GNSS_TX_GPIO, NULL, 0, 0, NULL, SF_REBOOT, "pins",    \

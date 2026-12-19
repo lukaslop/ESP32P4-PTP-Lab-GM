@@ -110,6 +110,22 @@ static int cmd_gnss(cli_session_t *s, int argc, char **argv)
                g_gnss_fix_mode == 3 ? "3D" : (g_gnss_fix_mode == 2 ? "2D" : "none"), (unsigned)g_gnss_sv_used,
                g_gnss_pdop_x100 / 100.0, g_gnss_hdop_x100 / 100.0, g_gnss_vdop_x100 / 100.0);
     cli_printf(s, "TAI-UTC    %d s\n", g_utc_offset);
+    gnss_integrity_t gi;
+    gnss_integrity_get(&gi);
+    static const char *const js[] = {"not monitored", "ok", "warning", "critical"};
+    static const char *const ss[] = {"not monitored", "none", "INDICATED", "INDICATED (multiple)"};
+    cli_printf(s, "antenna    %s%s\n", gi.ant_status < 0 ? "not reported" : gnss_ant_status_name(gi.ant_status),
+               gi.ant_power == 1 ? ", powered" : (gi.ant_power == 0 ? ", not powered" : ""));
+    if (gi.jam_state >= 0)
+        cli_printf(s, "jamming    %s, indicator %d/255\n", js[gi.jam_state & 3], gi.jam_ind);
+    else
+        cli_printf(s, "jamming    not reported\n");
+    cli_printf(s, "spoofing   %s\n", gi.spoof_state < 0 ? "not reported" : ss[gi.spoof_state & 3]);
+    cli_printf(s, "integrity  %s%s, %" PRIu32 " event(s)%s\n", gi.problem[0] ? gi.problem : "ok",
+               gi.trusted ? "" : " -> holding over", gi.events,
+               gi.pos_dev_m >= 0 ? "" : "");
+    if (gi.pos_dev_m >= 0)
+        cli_printf(s, "           position %ld m from gnss.fixed_ecef\n", (long)gi.pos_dev_m);
     if (argc > 1 && !strcmp(argv[1], "sats"))
     {
         int64_t now = esp_timer_get_time() / 1000;

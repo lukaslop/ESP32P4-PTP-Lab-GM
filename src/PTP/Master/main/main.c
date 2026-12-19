@@ -2622,6 +2622,7 @@ static void sat_table_mark_used(int sys, int prn, int64_t now_ms)
  * NAV-PVT describes the navigation epoch at the top of the second and is
  * output shortly after that edge, i.e. like RMC (GNSS_SENTENCE_OFFSET 1). */
 static uint16_t ubx_u16(const uint8_t *p) { return (uint16_t)(p[0] | (p[1] << 8)); }
+static uint32_t ubx_u32(const uint8_t *p) { return p[0] | (p[1] << 8) | (p[2] << 16) | ((uint32_t)p[3] << 24); }
 
 static void ubx_nav_handler(uint8_t id, const uint8_t *p, uint16_t len)
 {
@@ -2629,6 +2630,9 @@ static void ubx_nav_handler(uint8_t id, const uint8_t *p, uint16_t len)
     if (id == 0x07 && len >= 92) /* NAV-PVT */
     {
         uint8_t valid = p[11], fix = p[20], flags = p[21], nsv = p[23];
+        if ((flags & 0x01) && fix >= 2 && fix <= 4) /* position vs the known one (integrity) */
+            gnss_integrity_position((int32_t)ubx_u32(p + 28) * 1e-7, (int32_t)ubx_u32(p + 24) * 1e-7,
+                                    (int32_t)ubx_u32(p + 32) / 1000.0, ubx_u32(p + 40) / 1000.0);
         /* validDate + validTime + fullyResolved, gnssFixOK, 2D/3D/GNSS+DR */
         bool ok = (valid & 0x07) == 0x07 && (flags & 0x01) && fix >= 2 && fix <= 4;
         if (ok)
@@ -3534,7 +3538,10 @@ static void servo_task(void *arg)
         if (new_pps)
             last_pps = pps;
 
-        g_holdover = (time(NULL) - g_last_gnss_update > HOLDOVER_TIMEOUT_SEC) || !cur_gnss_valid;
+        /* gnss_trusted(): integrity checks (spoofing, position, time step),
+         * see gnss_module.c; false only with gnss.integrity = holdover */
+        g_holdover = (time(NULL) - g_last_gnss_update > HOLDOVER_TIMEOUT_SEC) || !cur_gnss_valid ||
+                     !gnss_trusted();
 
         if (g_holdover && !prev_holdover)
         {
@@ -4178,6 +4185,16 @@ static void servo_task(void *arg)
                  * reject REJECT_STREAK_REACQUIRE samples in a row (~45 s), treat
                  * it as a wedge and force a full re-acquire. A few rejects in a
                  * row is normal PPS noise; tens in a row is a stuck reference. */
+                /* While locked, a lasting jump is suspicious (spoofing, receiver
+                 * fault): with gnss.integrity = holdover, hold over for
+                 * gnss.step_hold_s first; the holdover exit then realigns the
+                 * phase to the new time instead of starting over. */
+                if (g_consecutive_rejects >= REJECT_STREAK_REACQUIRE && state == SERVO_LOCKED &&
+                    gnss_integrity_step_event(raw_offset - reference))
+                {
+                    g_consecutive_rejects = 0;
+                    continue;
+                }
                 if (g_consecutive_rejects >= REJECT_STREAK_REACQUIRE)
                 {
                     ESP_LOGE("SERVO",

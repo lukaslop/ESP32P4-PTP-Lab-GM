@@ -81,6 +81,35 @@ void gnss_survey_result(double x, double y, double z, float acc_m);
 /* Parse "X,Y,Z" (metres); false if not three numbers or all zero. */
 bool gnss_parse_ecef(const char *s, double *x, double *y, double *z);
 
+/* ── Integrity: antenna, interference, spoofing, plausibility ──────────────
+ * Fed by the receiver drivers (u-blox: MON-RF, NAV-STATUS, NAV-PVT) and by
+ * the servo (time steps). gnss_trusted() is false while a check fails and
+ * gnss.integrity is "holdover": the servo then holds over instead of
+ * following the receiver. */
+typedef struct
+{
+    int8_t ant_status;   /* -1 unknown, 0 init, 1 don't know, 2 ok, 3 short, 4 open */
+    int8_t ant_power;    /* -1 unknown, 0 off, 1 on, 2 don't know */
+    int16_t jam_ind;     /* -1 unknown, 0..255 continuous-wave jamming indicator */
+    int8_t jam_state;    /* -1 unknown, 0 not monitored, 1 ok, 2 warning, 3 critical */
+    int8_t spoof_state;  /* -1 unknown, 0 not monitored, 1 none, 2 indicated, 3 multiple */
+    int32_t pos_dev_m;   /* reported position vs gnss.fixed_ecef, -1 unknown */
+    bool trusted;        /* what the servo uses */
+    const char *problem; /* current finding ("" = none), also when not acted on */
+    uint32_t events;     /* times a check started to fail since boot */
+    int64_t step_hold_until_ms;
+} gnss_integrity_t;
+
+void gnss_integrity_get(gnss_integrity_t *out);
+bool gnss_trusted(void); /* evaluated about once a second by the servo */
+void gnss_integrity_rf(int ant_status, int ant_power, int jam_state, int jam_ind);
+void gnss_integrity_spoof(int spoof_state);
+void gnss_integrity_position(double lat_deg, double lon_deg, double h_m, double hacc_m);
+/* The servo saw the PPS phase jump and stay there while locked. Returns
+ * true if that is handled as distrust (hold over), false to re-acquire. */
+bool gnss_integrity_step_event(int64_t step_ns);
+const char *gnss_ant_status_name(int s);
+
 #ifdef __cplusplus
 }
 #endif

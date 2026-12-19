@@ -11,6 +11,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "nvs.h"
 #include "driver/uart.h"
 
@@ -346,4 +347,122 @@ void gnss_start(gnss_error_cb_t error_callback)
 {
     s_err_cb = error_callback;
     xTaskCreate(detect_task, "gnss_detect", 4096, NULL, 3, NULL);
+}
+
+/* ── Integrity ──────────────────────────────────────────────────────────── */
+static portMUX_TYPE s_int_lock = portMUX_INITIALIZER_UNLOCKED;
+static gnss_integrity_t s_int = {.ant_status = -1, .ant_power = -1, .jam_ind = -1, .jam_state = -1,
+                                 .spoof_state = -1, .pos_dev_m = -1, .trusted = true, .problem = ""};
+static int64_t s_spoof_ms, s_rf_ms, s_pos_ms; /* when each input was last seen */
+
+static int64_t now_ms(void) { return esp_timer_get_time() / 1000; }
+
+const char *gnss_ant_status_name(int s)
+{
+    static const char *const n[] = {"init", "unknown", "ok", "short", "open"};
+    return (s >= 0 && s <= 4) ? n[s] : "-";
+}
+
+void gnss_integrity_rf(int ant_status, int ant_power, int jam_state, int jam_ind)
+{
+    portENTER_CRITICAL(&s_int_lock);
+    s_int.ant_status = ant_status;
+    s_int.ant_power = ant_power;
+    s_int.jam_state = jam_state;
+    s_int.jam_ind = jam_ind;
+    s_rf_ms = now_ms();
+    portEXIT_CRITICAL(&s_int_lock);
+}
+
+void gnss_integrity_spoof(int spoof_state)
+{
+    portENTER_CRITICAL(&s_int_lock);
+    s_int.spoof_state = spoof_state;
+    s_spoof_ms = now_ms();
+    portEXIT_CRITICAL(&s_int_lock);
+}
+
+void gnss_integrity_position(double lat_deg, double lon_deg, double h_m, double hacc_m)
+{
+    double kx, ky, kz;
+    /* A receiver in fixed-position time mode reports that position: no
+     * information. Otherwise compare with the known position, if any. */
+    double ex, ey, ez;
+    if (gnss_effective_position(&ex, &ey, &ez) == GNSS_POS_FIXED || !gnss_parse_ecef(CFG_S(GNSS_ECEF), &kx, &ky, &kz))
+        return;
+    if (hacc_m <= 0 || hacc_m > CFG_I(GNSS_POS_TOL) / 2.0)
+        return; /* too inaccurate to judge */
+    /* WGS84 geodetic -> ECEF */
+    const double a = 6378137.0, e2 = 6.69437999014e-3, d2r = M_PI / 180.0;
+    double la = lat_deg * d2r, lo = lon_deg * d2r;
+    double N = a / sqrt(1 - e2 * sin(la) * sin(la));
+    double x = (N + h_m) * cos(la) * cos(lo), y = (N + h_m) * cos(la) * sin(lo), z = (N * (1 - e2) + h_m) * sin(la);
+    double d = sqrt((x - kx) * (x - kx) + (y - ky) * (y - ky) + (z - kz) * (z - kz));
+    portENTER_CRITICAL(&s_int_lock);
+    s_int.pos_dev_m = d > 2e9 ? 2000000000 : (int32_t)d;
+    s_pos_ms = now_ms();
+    portEXIT_CRITICAL(&s_int_lock);
+}
+
+bool gnss_integrity_step_event(int64_t step_ns)
+{
+    int mode = CFG_I(GNSS_INTEGRITY); /* 0 holdover, 1 warn, 2 off */
+    if (mode == 2 || CFG_I(GNSS_STEP_HOLD_S) == 0)
+        return false;
+    ESP_LOGE(TAG, "PPS time step of %lld ns while locked (spoofing or a receiver fault)%s", (long long)step_ns,
+             mode == 0 ? ": holding over before accepting it" : "");
+    if (mode != 0)
+        return false;
+    portENTER_CRITICAL(&s_int_lock);
+    s_int.step_hold_until_ms = now_ms() + (int64_t)CFG_I(GNSS_STEP_HOLD_S) * 1000;
+    portEXIT_CRITICAL(&s_int_lock);
+    return true;
+}
+
+bool gnss_trusted(void)
+{
+    int mode = CFG_I(GNSS_INTEGRITY);
+    int64_t t = now_ms();
+    const char *problem = "";
+    portENTER_CRITICAL(&s_int_lock);
+    /* inputs older than 10 s don't count (receiver stopped sending them) */
+    if (s_spoof_ms && t - s_spoof_ms > 10000)
+        s_int.spoof_state = -1;
+    if (s_rf_ms && t - s_rf_ms > 10000)
+        s_int.ant_status = s_int.ant_power = s_int.jam_state = -1, s_int.jam_ind = -1;
+    if (s_pos_ms && t - s_pos_ms > 10000)
+        s_int.pos_dev_m = -1;
+    if (s_int.spoof_state >= 2)
+        problem = "spoofing indicated by the receiver";
+    else if (s_int.pos_dev_m > CFG_I(GNSS_POS_TOL))
+        problem = "reported position far from the known position";
+    else if (t < s_int.step_hold_until_ms)
+        problem = "PPS time step, holding over";
+    else if (s_int.jam_state == 3)
+        problem = "jamming (critical)"; /* reported; the receiver loses the fix by itself */
+    else if (s_int.ant_status == 3 || s_int.ant_status == 4)
+        problem = s_int.ant_status == 3 ? "antenna short circuit" : "antenna open circuit";
+    bool distrust = mode == 0 && problem[0] && strncmp(problem, "jamming", 7) && strncmp(problem, "antenna", 7);
+    const char *was = s_int.problem;
+    bool changed = (was[0] != 0) != (problem[0] != 0) || (problem[0] && strcmp(was, problem));
+    if (changed && problem[0])
+        s_int.events++;
+    s_int.problem = mode == 2 ? "" : problem;
+    s_int.trusted = !distrust;
+    portEXIT_CRITICAL(&s_int_lock);
+    if (changed && mode != 2)
+    {
+        if (problem[0])
+            ESP_LOGE(TAG, "GNSS integrity: %s%s", problem, distrust ? " -> not following GNSS (holdover)" : "");
+        else
+            ESP_LOGW(TAG, "GNSS integrity: ok again");
+    }
+    return !distrust;
+}
+
+void gnss_integrity_get(gnss_integrity_t *out)
+{
+    portENTER_CRITICAL(&s_int_lock);
+    *out = s_int;
+    portEXIT_CRITICAL(&s_int_lock);
 }
