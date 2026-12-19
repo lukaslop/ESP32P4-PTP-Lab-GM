@@ -11,13 +11,15 @@ endif()
 idf_component_register(
     SRCS
         "main.c"
+        "settings.c"
         "${GNSS_SRC}"
     INCLUDE_DIRS "."
+    EMBED_TXTFILES "settings.html"
     REQUIRES
         # networking stack
         esp_eth esp_event esp_netif lwip
         # storage / OTA
-        app_update esp_partition spi_flash
+        app_update esp_partition spi_flash nvs_flash
         # system runtime
         esp_system esp_timer freertos vfs
         # peripherals & display
@@ -27,11 +29,10 @@ idf_component_register(
         # local components
         mac_hostname
 )
-if(CONFIG_PTP_G8275_2_ENABLE)
-    # g8275_2.h records hardware RX timestamps of UDP PTP frames on their way
-    # from the EMAC to lwIP by wrapping the L2TAP RX filter hook.
-    target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=esp_vfs_l2tap_eth_filter_frame")
-endif()
+# g8275_2.h records hardware RX timestamps of UDP PTP frames on their way
+# from the EMAC to lwIP by wrapping the L2TAP RX filter hook (passes frames
+# straight through while the G.8275.2 port is disabled in the settings).
+target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=esp_vfs_l2tap_eth_filter_frame")
 
 # OTA credential from <project>/password.txt (gitignored): one line,
 # "password" (user admin) or "user:password". See ota_credentials.h.

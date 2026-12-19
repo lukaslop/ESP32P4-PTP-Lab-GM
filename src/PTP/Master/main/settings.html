@@ -1,0 +1,381 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>PTP Master &mdash; Settings</title>
+<style>
+  :root {
+    --bg-0:#0b1018; --bg-1:#121a26; --bg-2:#1a2536; --bg-3:#233047;
+    --line:#2a3a55; --line-soft:#1f2c42;
+    --text:#e6edf7; --text-dim:#8fa1bf; --text-mute:#5a6c8a;
+    --accent:#4ec9b0; --accent-2:#7aa2f7;
+    --ok:#50fa7b; --warn:#ffb86c; --err:#ff5577; --info:#8be9fd;
+    --mono:ui-monospace,"SF Mono","JetBrains Mono","Cascadia Code",Consolas,monospace;
+    --sans:-apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;
+  }
+  * { box-sizing:border-box; }
+  html,body { margin:0; background:var(--bg-0); color:var(--text); font-family:var(--sans); -webkit-font-smoothing:antialiased; }
+  .container { max-width:960px; margin:0 auto; padding:28px 20px 64px; }
+  header { display:flex; align-items:center; justify-content:space-between; gap:16px; flex-wrap:wrap;
+           padding-bottom:18px; border-bottom:1px solid var(--line-soft); margin-bottom:20px; }
+  header h1 { margin:0; font-size:20px; font-weight:600; }
+  header .sub { margin:2px 0 0; font-family:var(--mono); font-size:11px; color:var(--text-dim); }
+  a { color:var(--accent-2); }
+  .banner { border-radius:10px; padding:12px 16px; margin-bottom:16px; font-size:14px; line-height:1.45; display:none; }
+  .banner.show { display:block; }
+  .banner.warn { background:rgba(255,184,108,0.08); border:1px solid rgba(255,184,108,0.35); color:var(--warn); }
+  .banner.err  { background:rgba(255,85,119,0.08); border:1px solid rgba(255,85,119,0.35); color:var(--err); }
+  .banner.ok   { background:rgba(80,250,123,0.07); border:1px solid rgba(80,250,123,0.3); color:var(--ok); }
+  .banner.info { background:rgba(139,233,253,0.07); border:1px solid rgba(139,233,253,0.3); color:var(--info); }
+  .card { background:linear-gradient(180deg,var(--bg-1) 0%,var(--bg-2) 100%); border:1px solid var(--line-soft);
+          border-radius:14px; padding:16px 20px 8px; margin-bottom:16px; }
+  .card h2 { margin:0 0 6px; font-size:11px; font-weight:700; letter-spacing:2px; text-transform:uppercase; color:var(--text-dim);
+             padding-bottom:10px; border-bottom:1px dashed var(--line-soft); }
+  .row { display:grid; grid-template-columns:minmax(180px,260px) 1fr; gap:6px 18px; align-items:start;
+         padding:12px 0; border-bottom:1px solid var(--line-soft); }
+  .row:last-child { border-bottom:none; }
+  .row.hidden { display:none; }
+  .row label.name { font-size:14px; padding-top:7px; }
+  .row .key { display:block; font-family:var(--mono); font-size:10.5px; color:var(--text-mute); margin-top:2px; }
+  .ctl { display:flex; flex-direction:column; gap:5px; min-width:0; }
+  .help { font-size:12px; color:var(--text-dim); line-height:1.4; }
+  .meta { font-family:var(--mono); font-size:10.5px; color:var(--text-mute); }
+  .meta .pending { color:var(--warn); }
+  .meta .changed { color:var(--accent); }
+  input[type=text], input[type=number], input[type=password], select {
+    background:var(--bg-0); color:var(--text); border:1px solid var(--line); border-radius:8px;
+    padding:7px 10px; font-family:var(--mono); font-size:13px; width:100%; max-width:420px; }
+  input:focus, select:focus { outline:none; border-color:var(--accent); }
+  input.dirty, select.dirty { border-color:var(--accent-2); box-shadow:0 0 0 1px var(--accent-2) inset; }
+  input.bad { border-color:var(--err); }
+  .switch { display:inline-flex; align-items:center; gap:10px; cursor:pointer; padding-top:5px; font-size:13px; color:var(--text-dim); }
+  .switch input { width:18px; height:18px; accent-color:var(--accent); }
+  .tzrow { display:flex; gap:8px; flex-wrap:wrap; max-width:420px; }
+  .tzrow select { flex:1 1 180px; }
+  .bar { position:sticky; bottom:0; display:flex; gap:10px; flex-wrap:wrap; align-items:center; padding:14px 0;
+         background:linear-gradient(180deg,transparent,var(--bg-0) 30%); }
+  button { background:var(--bg-3); color:var(--text); border:1px solid var(--line); border-radius:8px; padding:9px 16px;
+           font-size:13px; cursor:pointer; font-family:var(--sans); }
+  button:hover { border-color:var(--accent); }
+  button.primary { background:linear-gradient(135deg,var(--accent) 0%,var(--accent-2) 100%); color:var(--bg-0); border:none; font-weight:600; }
+  button.danger { color:var(--err); border-color:rgba(255,85,119,0.4); }
+  button:disabled { opacity:0.45; cursor:default; }
+  .spacer { flex:1; }
+  #changes { font-family:var(--mono); font-size:12px; color:var(--text-dim); }
+  @media (max-width:640px) { .row { grid-template-columns:1fr; } .row label.name { padding-top:0; } }
+</style>
+</head>
+<body>
+<div class="container">
+  <header>
+    <div>
+      <h1>Settings</h1>
+      <p class="sub" id="sub">loading&hellip;</p>
+    </div>
+    <div><a href="/">&larr; Status</a> &nbsp; <a href="/ota">Firmware update</a></div>
+  </header>
+
+  <div class="banner warn" id="guard"></div>
+  <div class="banner" id="msg"></div>
+  <div id="groups"></div>
+
+  <div class="bar">
+    <button class="primary" id="save" disabled>Save</button>
+    <button id="revert" disabled>Discard changes</button>
+    <span id="changes"></span>
+    <span class="spacer"></span>
+    <button id="reboot">Reboot</button>
+    <button id="export">Export</button>
+    <button id="import">Import&hellip;</button>
+    <input type="file" id="importfile" accept="application/json,.json" style="display:none">
+    <button class="danger" id="factory">Factory reset</button>
+  </div>
+</div>
+
+<script>
+"use strict";
+const GROUPS = { network:"Network", time:"Time", ptp:"PTP", display:"Display", pins:"GPIO pins", gnss:"GNSS receiver", security:"Security" };
+/* POSIX TZ strings for common zones (the device has no zone database). */
+const ZONES = [
+  ["UTC", "UTC0"],
+  ["Europe/London, Lisbon (GMT/BST)", "GMT0BST,M3.5.0/1,M10.5.0"],
+  ["Europe/Berlin, Paris, Rome, ... (CET/CEST)", "CET-1CEST,M3.5.0,M10.5.0/3"],
+  ["Europe/Helsinki, Athens, Kyiv (EET/EEST)", "EET-2EEST,M3.5.0/3,M10.5.0/4"],
+  ["Europe/Istanbul, Moscow (UTC+3)", "<+03>-3"],
+  ["Asia/Dubai (UTC+4)", "<+04>-4"],
+  ["Asia/Kolkata (IST)", "IST-5:30"],
+  ["Asia/Shanghai, Taipei (CST)", "CST-8"],
+  ["Asia/Singapore (UTC+8)", "<+08>-8"],
+  ["Asia/Tokyo (JST)", "JST-9"],
+  ["Australia/Perth (AWST)", "AWST-8"],
+  ["Australia/Sydney, Melbourne (AEST/AEDT)", "AEST-10AEDT,M10.1.0,M4.1.0/3"],
+  ["Pacific/Auckland (NZST/NZDT)", "NZST-12NZDT,M9.5.0,M4.1.0/3"],
+  ["America/Sao_Paulo (UTC-3)", "<-03>3"],
+  ["America/New_York (EST/EDT)", "EST5EDT,M3.2.0,M11.1.0"],
+  ["America/Chicago (CST/CDT)", "CST6CDT,M3.2.0,M11.1.0"],
+  ["America/Denver (MST/MDT)", "MST7MDT,M3.2.0,M11.1.0"],
+  ["America/Phoenix (MST)", "MST7"],
+  ["America/Los_Angeles (PST/PDT)", "PST8PDT,M3.2.0,M11.1.0"],
+  ["America/Anchorage (AKST/AKDT)", "AKST9AKDT,M3.2.0,M11.1.0"],
+  ["Pacific/Honolulu (HST)", "HST10"],
+];
+
+let schema = null;          /* last /api/settings */
+const inputs = {};          /* key -> {el, def} */
+
+const $ = id => document.getElementById(id);
+function esc(s) { return String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c])); }
+function show(id, cls, html) { const b = $(id); b.className = "banner show " + cls; b.innerHTML = html; }
+function hide(id) { $(id).className = "banner"; }
+function fmt(v) { return v === null ? "none" : (typeof v === "boolean" ? (v ? "on" : "off") : String(v)); }
+
+async function api(method, url, body) {
+  const opt = { method, credentials:"same-origin", headers:{} };
+  if (body !== undefined) { opt.headers["Content-Type"] = "application/json"; opt.body = JSON.stringify(body); }
+  const r = await fetch(url, opt);
+  let j = null; try { j = await r.json(); } catch (e) {}
+  if (!r.ok) throw new Error((j && j.error) || (r.status === 401 ? "authentication required" : "HTTP " + r.status));
+  return j;
+}
+
+/* current value of an input in the API's representation */
+function readInput(d, el) {
+  switch (d.type) {
+    case "bool": return el.checked;
+    case "int": return el.value === "" ? NaN : Number(el.value);
+    case "gpio": return el.value === "none" ? null : Number(el.value);
+    default: return el.value;
+  }
+}
+
+function build() {
+  const root = $("groups");
+  root.innerHTML = "";
+  for (const k in inputs) delete inputs[k];
+  const byGroup = {};
+  for (const d of schema.settings) (byGroup[d.group] = byGroup[d.group] || []).push(d);
+  const order = Object.keys(GROUPS).filter(g => byGroup[g]).concat(Object.keys(byGroup).filter(g => !GROUPS[g]));
+  for (const g of order) {
+    const card = document.createElement("div");
+    card.className = "card";
+    card.innerHTML = `<h2>${esc(GROUPS[g] || g)}</h2>`;
+    for (const d of byGroup[g]) card.appendChild(row(d));
+    root.appendChild(card);
+  }
+  refreshGpioOptions();
+  refreshVisibility();
+  refreshDirty();
+}
+
+function row(d) {
+  const r = document.createElement("div");
+  r.className = "row";
+  r.dataset.key = d.key;
+  const id = "s_" + d.key.replace(/\W/g, "_");
+  const lab = document.createElement("label");
+  lab.className = "name"; lab.htmlFor = id;
+  lab.innerHTML = `${esc(d.label)}<span class="key">${esc(d.key)}</span>`;
+  const ctl = document.createElement("div");
+  ctl.className = "ctl";
+  let el;
+  if (d.type === "bool") {
+    const w = document.createElement("label"); w.className = "switch";
+    el = document.createElement("input"); el.type = "checkbox"; el.checked = !!d.value;
+    w.appendChild(el); w.appendChild(document.createTextNode("enabled"));
+    ctl.appendChild(w);
+  } else if (d.type === "enum") {
+    el = document.createElement("select");
+    for (const o of d.options) el.add(new Option(o, o, false, o === d.value));
+    ctl.appendChild(el);
+  } else if (d.type === "gpio") {
+    el = document.createElement("select");
+    ctl.appendChild(el);
+  } else if (d.key === "time.tz") {
+    const w = document.createElement("div"); w.className = "tzrow";
+    const sel = document.createElement("select");
+    for (const [n, p] of ZONES) sel.add(new Option(n, p));
+    sel.add(new Option("Custom POSIX string…", ""));
+    el = document.createElement("input"); el.type = "text"; el.value = d.value; el.spellcheck = false;
+    const sync = () => { sel.value = ZONES.some(z => z[1] === el.value) ? el.value : ""; };
+    sel.addEventListener("change", () => { if (sel.value) { el.value = sel.value; el.dispatchEvent(new Event("input")); } else el.focus(); });
+    el.addEventListener("input", sync);
+    sync();
+    w.appendChild(sel); w.appendChild(el); ctl.appendChild(w);
+  } else {
+    el = document.createElement("input");
+    el.type = d.type === "secret" ? "password" : (d.type === "int" ? "number" : "text");
+    if (d.type === "int") { el.min = d.min; el.max = d.max; el.step = 1; }
+    if (d.type === "secret") { el.placeholder = d.value ? "(set) – leave empty to keep" : "(not set)"; el.autocomplete = "new-password"; }
+    else el.value = d.value;
+    if (d.type === "ip4" && d.optional) el.placeholder = "(none)";
+    el.spellcheck = false;
+    ctl.appendChild(el);
+  }
+  el.id = id;
+  el.addEventListener(el.tagName === "SELECT" || el.type === "checkbox" ? "change" : "input", () => {
+    if (d.type === "gpio") refreshGpioOptions();
+    refreshVisibility();
+    refreshDirty();
+  });
+  inputs[d.key] = { el, d };
+  if (d.help) { const h = document.createElement("div"); h.className = "help"; h.textContent = d.help; ctl.appendChild(h); }
+  const m = document.createElement("div");
+  m.className = "meta";
+  const bits = [];
+  if (d.type !== "secret") bits.push("default " + esc(fmt(d.default)));
+  if (d.reboot) bits.push("needs reboot");
+  if (d.pending) bits.push(`<span class="pending">saved, active after reboot (now ${esc(fmt(d.active))})</span>`);
+  m.innerHTML = bits.join(" · ");
+  ctl.appendChild(m);
+  r.appendChild(lab); r.appendChild(ctl);
+  return r;
+}
+
+/* GPIO selects: every header pin, minus those another pin setting uses */
+function refreshGpioOptions() {
+  const pins = Object.values(inputs).filter(x => x.d.type === "gpio");
+  const used = {};
+  for (const p of pins) {
+    const v = p.el.options.length ? p.el.value : (p.d.value === null ? "none" : String(p.d.value));
+    if (v !== "none") used[v] = p.d.key;
+  }
+  for (const p of pins) {
+    const cur = p.el.options.length ? p.el.value : (p.d.value === null ? "none" : String(p.d.value));
+    p.el.innerHTML = "";
+    if (p.d.optional) p.el.add(new Option("none (not connected)", "none"));
+    for (const g of p.d.gpios) {
+      const owner = used[String(g)];
+      if (owner && owner !== p.d.key) continue;
+      p.el.add(new Option("GPIO" + g, String(g)));
+    }
+    p.el.value = cur;
+  }
+}
+
+/* hide settings that don't apply */
+function refreshVisibility() {
+  const val = k => inputs[k] ? readInput(inputs[k].d, inputs[k].el) : undefined;
+  const vis = {
+    "net.dhcp_fallback_s": val("net.mode") === "dhcp",
+    "net.dns": val("net.mode") === "static",
+    "ptp.g8275_1_domain": val("ptp.g8275_1"),
+    "ptp.g8275_1_mac": val("ptp.g8275_1"),
+    "ptp.g8275_2_domain": val("ptp.g8275_2"),
+    "display.controller": val("display.enable"),
+    "display.cycle_s": val("display.enable"),
+  };
+  for (const k in vis) {
+    const r = document.querySelector(`.row[data-key="${CSS.escape(k)}"]`);
+    if (r) r.classList.toggle("hidden", vis[k] === false);
+  }
+}
+
+function changedSet() {
+  const out = {};
+  for (const k in inputs) {
+    const { el, d } = inputs[k];
+    const v = readInput(d, el);
+    const changed = d.type === "secret" ? v !== "" : v !== d.value;
+    el.classList.toggle("dirty", changed);
+    if (d.type === "int") el.classList.toggle("bad", !(Number.isInteger(v) && v >= d.min && v <= d.max));
+    if (changed) out[k] = v;
+  }
+  return out;
+}
+
+function refreshDirty() {
+  const c = changedSet();
+  const n = Object.keys(c).length;
+  $("save").disabled = n === 0;
+  $("revert").disabled = n === 0;
+  $("changes").textContent = n ? n + " unsaved change" + (n > 1 ? "s" : "") : "";
+}
+
+async function load() {
+  schema = await api("GET", "/api/settings");
+  build();
+  const pend = schema.settings.filter(d => d.pending).length;
+  $("sub").textContent = `${schema.settings.length} settings` + (pend ? ` · ${pend} waiting for a reboot` : "");
+  if (schema.net_guard)
+    show("guard", "warn", "This boot runs <b>new network settings</b>. They were confirmed by opening this page.");
+  else hide("guard");
+  if (schema.reboot_required && !$("msg").classList.contains("show"))
+    show("msg", "info", 'Saved settings are waiting for a reboot. <button onclick="reboot()">Reboot now</button>');
+}
+
+async function save() {
+  const c = changedSet();
+  const keys = Object.keys(c);
+  if (!keys.length) return;
+  const netKeys = keys.filter(k => k.startsWith("net."));
+  $("save").disabled = true;
+  try {
+    const r = await api("POST", "/api/settings", c);
+    await load();
+    let html = `Saved ${keys.length} setting${keys.length > 1 ? "s" : ""}.`;
+    if (r.reboot_required) html += ' Some take effect after a reboot. <button onclick="reboot()">Reboot now</button>';
+    if (netKeys.length) {
+      const ip = schema.settings.find(d => d.key === "net.ip").value;
+      const mode = schema.settings.find(d => d.key === "net.mode").value;
+      html += `<br><b>Network settings changed.</b> After the reboot, open this page within ${Math.round(schema.net_guard_s / 60)} minutes`
+           + (mode === "static" ? ` at <a href="http://${esc(ip)}/settings">http://${esc(ip)}/</a>` : " (new DHCP address)")
+           + ", otherwise the unit restores the previous network settings and reboots again.";
+    }
+    show("msg", r.reboot_required || netKeys.length ? "warn" : "ok", html);
+  } catch (e) {
+    show("msg", "err", "Not saved: " + esc(e.message));
+    refreshDirty();
+  }
+}
+
+async function reboot() {
+  if (!confirm("Reboot the unit now? PTP and NTP service stop for about 30 seconds.")) return;
+  try {
+    await api("POST", "/api/reboot");
+    show("msg", "info", "Rebooting&hellip; this page reloads when the unit is back.");
+    setTimeout(waitBack, 5000);
+  } catch (e) { show("msg", "err", "Reboot failed: " + esc(e.message)); }
+}
+
+async function waitBack() {
+  try { await api("GET", "/api/settings"); location.reload(); }
+  catch (e) { setTimeout(waitBack, 2000); }
+}
+
+async function factory() {
+  if (!confirm("Reset ALL settings (network, pins, password, ...) to the firmware defaults?\nThe unit keeps running until the next reboot.")) return;
+  try {
+    await api("POST", "/api/settings/reset");
+    hide("msg");
+    await load();
+    show("msg", "warn", 'All settings reset to the defaults. <button onclick="reboot()">Reboot now</button> to apply them.');
+  } catch (e) { show("msg", "err", "Reset failed: " + esc(e.message)); }
+}
+
+async function doImport(file) {
+  let obj;
+  try { obj = JSON.parse(await file.text()); } catch (e) { show("msg", "err", "Not a JSON file"); return; }
+  if (typeof obj !== "object" || obj === null || Array.isArray(obj)) { show("msg", "err", "Expected a JSON object {\"key\": value}"); return; }
+  if (!confirm(`Import ${Object.keys(obj).length} settings from ${file.name}?`)) return;
+  try {
+    const r = await api("POST", "/api/settings", obj);
+    hide("msg");
+    await load();
+    show("msg", r.reboot_required ? "warn" : "ok",
+         "Imported." + (r.reboot_required ? ' Some take effect after a reboot. <button onclick="reboot()">Reboot now</button>' : ""));
+  } catch (e) { show("msg", "err", "Import failed, nothing changed: " + esc(e.message)); }
+}
+
+$("save").onclick = save;
+$("revert").onclick = () => { hide("msg"); build(); };
+$("reboot").onclick = reboot;
+$("factory").onclick = factory;
+$("export").onclick = () => { location.href = "/api/settings/export"; };
+$("import").onclick = () => $("importfile").click();
+$("importfile").onchange = e => { if (e.target.files[0]) doImport(e.target.files[0]); e.target.value = ""; };
+window.addEventListener("beforeunload", e => { if (!$("save").disabled) { e.preventDefault(); e.returnValue = ""; } });
+load().catch(e => show("msg", "err", "Could not load settings: " + esc(e.message)));
+</script>
+</body>
+</html>

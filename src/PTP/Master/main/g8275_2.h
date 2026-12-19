@@ -38,9 +38,8 @@
 
 #include "lwip/sockets.h"
 
-#if CONFIG_PTP_G8275_2_ENABLE
 
-#define G2_DOMAIN CONFIG_PTP_G8275_2_DOMAIN
+#define G2_DOMAIN ((int)CFG_I(PTP_G2_DOMAIN)) /* setting ptp.g8275_2_domain */
 #define G2_MAX_CLIENTS 8
 #define G2_MAX_DURATION_S 300          /* grants are capped at this */
 #define G2_MIN_LOG_ANNOUNCE (-3)        /* 8/s */
@@ -169,7 +168,7 @@ static void g2_rx_inspect(const uint8_t *f, size_t len, const eth_mac_time_t *ts
 esp_err_t __real_esp_vfs_l2tap_eth_filter_frame(l2tap_iodriver_handle h, void *buff, size_t *size, void *info);
 esp_err_t __wrap_esp_vfs_l2tap_eth_filter_frame(l2tap_iodriver_handle h, void *buff, size_t *size, void *info)
 {
-    if (buff && size)
+    if (g2_running && buff && size)
         g2_rx_inspect((const uint8_t *)buff, *size, (const eth_mac_time_t *)info);
     return __real_esp_vfs_l2tap_eth_filter_frame(h, buff, size, info);
 }
@@ -729,9 +728,5 @@ static int g2_active_clients(void)
     return n;
 }
 
-#else /* !CONFIG_PTP_G8275_2_ENABLE */
-static inline void g8275_2_start(void) {}
-static inline void g2_enable_udp_timestamping(void) {}
-#endif
 
 #endif /* G8275_2_H */

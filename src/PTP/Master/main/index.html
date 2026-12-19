@@ -277,6 +277,9 @@
       </div>
     </div>
     <div class="header-actions">
+      <a class="ota-link" href="/settings" title="Settings">
+        <span class="icon">&#x2699;&#xFE0F;</span><span>SETTINGS</span>
+      </a>
       <a class="ota-link" href="/ota" title="Firmware update">
         <span class="icon">&#x1F680;</span><span>OTA UPDATE</span>
       </a>
@@ -1133,7 +1136,7 @@ async function pollSats() {
    difference to the browser clock is estimated from the request midpoint;
    the sample with the smallest round trip in the last ~2 minutes wins, and
    the clock then ticks locally from the browser clock plus that offset. */
-const clk = { samples: [], offset: null, rtt: null, valid: false, at: 0 };
+const clk = { samples: [], offset: null, rtt: null, valid: false, at: 0, tzOff: 0, tzAbbr: "UTC" };
 function clockSample(d, t0, t1) {
   if (typeof d.utc_ms !== "number") return;
   const rtt = t1 - t0;
@@ -1141,10 +1144,12 @@ function clockSample(d, t0, t1) {
   clk.samples = clk.samples.filter(s => t1 - s.t < 120000);
   const best = clk.samples.reduce((a, b) => (b.rtt < a.rtt ? b : a));
   clk.offset = best.off; clk.rtt = best.rtt; clk.valid = !!d.time_valid; clk.at = t1;
+  /* device time zone (setting time.tz): shown instead of UTC */
+  if (d.tz && typeof d.tz.offset_s === "number") { clk.tzOff = d.tz.offset_s; clk.tzAbbr = d.tz.abbr || "UTC"; }
 }
 function clockTick() {
   if (clk.offset === null) return;
-  const t = new Date(Date.now() + clk.offset);
+  const t = new Date(Date.now() + clk.offset + clk.tzOff * 1000);   /* UTC fields = local time */
   const p2 = n => String(n).padStart(2, "0");
   const el = $("clkTime");
   el.innerHTML = p2(t.getUTCHours()) + ":" + p2(t.getUTCMinutes()) + ":" + p2(t.getUTCSeconds()) +
@@ -1152,7 +1157,7 @@ function clockTick() {
   const stale = !clk.valid || Date.now() - clk.at > 20000;
   el.className = "clock-time" + (stale ? " stale" : "");
   const days = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-  setText("clkDate", "UTC \u00B7 " + days[t.getUTCDay()] + " " + t.getUTCFullYear() + "-" + p2(t.getUTCMonth() + 1) + "-" + p2(t.getUTCDate()));
+  setText("clkDate", clk.tzAbbr + " \u00B7 " + days[t.getUTCDay()] + " " + t.getUTCFullYear() + "-" + p2(t.getUTCMonth() + 1) + "-" + p2(t.getUTCDate()));
   const browser = -clk.offset;   /* browser clock minus device clock */
   const fmt = Math.abs(browser) >= 1000 ? (browser / 1000).toFixed(2) + " s" : Math.round(browser) + " ms";
   setText("clkNote", !clk.valid ? "device time not synchronised"

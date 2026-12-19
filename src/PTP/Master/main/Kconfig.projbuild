@@ -1,4 +1,5 @@
 menu "PTP Grandmaster Configuration"
+    comment "Most options below are only factory defaults: the unit's settings page (/settings) overrides them at runtime (NVS)."
     config PTP_DISPLAY_ENABLE
         bool "Enable the I2C OLED display and screen-cycle button"
         default n

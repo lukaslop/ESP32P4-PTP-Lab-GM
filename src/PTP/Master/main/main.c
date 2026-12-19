@@ -126,6 +126,7 @@
 
 #include <math.h>
 #include "gnss_module.h" /* TAU1201 or LG290P configurator (Kconfig) */
+#include "settings.h"     /* runtime configuration (NVS), CFG_I / CFG_S */
 #include "mac_hostname.h" /* deterministic MAC -> hostname (components/mac_hostname) */
 
 /* ═════════════════════════════════════════════════════════════════════════
@@ -148,13 +149,10 @@
 #define ETH_TYPE_PTP 0x88F7
 
 /* ─── Network / IPv4 ───
- * Kconfig PTP_IP_MODE: DHCP with the static address as fallback (if DHCP
- * doesn't reply in time), or static only. Addresses: PTP_STATIC_*. */
-#if CONFIG_PTP_IP_DHCP
-#define DHCP_FALLBACK_TIMEOUT_MS CONFIG_PTP_DHCP_FALLBACK_TIMEOUT_MS
-#else
-#define DHCP_FALLBACK_TIMEOUT_MS 0
-#endif
+ * Settings net.*: DHCP with the static address as fallback (if DHCP doesn't
+ * reply in time), or static only. Kconfig PTP_STATIC_* are the defaults. */
+#define NET_STATIC_MODE (CFG_I(NET_MODE) == 1)
+#define DHCP_FALLBACK_TIMEOUT_MS (CFG_I(NET_DHCP_TIMEOUT) * 1000)
 
 /* ─── PTP protocol (IEEE 1588-2008) ───
  * Sync cadence is 1 Hz, Announce 0.5 Hz. ptp_tx_task ticks at
@@ -217,18 +215,16 @@ _Static_assert(PTP_ANNOUNCE_DIV >= 1,
 /* ─── GNSS UART + PPS pins ─── */
 #define GNSS_UART_NUM UART_NUM_1
 #define GNSS_UART_BAUD CONFIG_PTP_GNSS_BAUD /* LG290P: initial value, auto-detected */
-#define GNSS_TX_PIN CONFIG_PTP_GNSS_TX_GPIO
-#define GNSS_RX_PIN CONFIG_PTP_GNSS_RX_GPIO
+/* Pins come from the settings (pin.*, see settings.h); the RMII clock
+ * loopback pins are excluded from what the settings accept. */
+#define GNSS_TX_PIN (CFG_I(PIN_GNSS_TX))
+#define GNSS_RX_PIN (CFG_I(PIN_GNSS_RX))
 #if CONFIG_PTP_RMII_CLK_GPIO50_OUT
-#if GNSS_RX_PIN == CONFIG_PTP_RMII_CLK_LOOP_IN_GPIO || GNSS_TX_PIN == CONFIG_PTP_RMII_CLK_LOOP_IN_GPIO || \
-    GNSS_RX_PIN == CONFIG_PTP_RMII_CLK_LOOP_OUT_GPIO || GNSS_TX_PIN == CONFIG_PTP_RMII_CLK_LOOP_OUT_GPIO
-#error "GNSS UART pins collide with the RMII clock loopback pins (PTP_GNSS_RX_GPIO / PTP_GNSS_TX_GPIO)"
-#endif
 #if CONFIG_PTP_RMII_CLK_LOOP_IN_GPIO != 32 && CONFIG_PTP_RMII_CLK_LOOP_IN_GPIO != 44
 #error "PTP_RMII_CLK_LOOP_IN_GPIO must be 32 or 44 (EMAC RMII clock input IO_MUX pads, 50 is the output)"
 #endif
 #endif
-#define PPS_GPIO 20
+#define PPS_GPIO (CFG_I(PIN_PPS))
 
 /* ─── Holdover ─── */
 #define HOLDOVER_TIMEOUT_SEC 5
@@ -410,7 +406,7 @@ _Static_assert(PTP_ANNOUNCE_DIV >= 1,
 #define GSV_TALKER_COUNT 6
 
 /* ─── LED status indicator ─── */
-#define LED_GPIO 2        // <-- set to your LED pin
+#define LED_GPIO (CFG_I(PIN_LED)) /* -1: no LED */
 #define LED_ACTIVE_HIGH 1 // 0 if LED is wired active-low
 /* 3072 since 2026-10: 2048 left only ~250 B free on the bench (one log call could overflow) */
 #define LED_TASK_STACK 3072
@@ -418,15 +414,15 @@ _Static_assert(PTP_ANNOUNCE_DIV >= 1,
 #define LED_TASK_PRIO 1 // low priority — never blocks anything
 #define LED_TICK_MS 10  // pattern resolution
 
-#define PPS_LED_GPIO 3        // <-- set to your second LED pin
+#define PPS_LED_GPIO (CFG_I(PIN_PPS_LED)) /* -1: no LED */
 #define PPS_LED_ACTIVE_HIGH 1 // 0 if active-low
 #define PPS_LED_ON_MS 50      // how long the pulse stays lit (tunable)
 
 /* ─── OLED (I2C SH1106 128x64) + screen-cycle button ─── */
-#define PIN_SDA 7
-#define PIN_SCL 8
+#define PIN_SDA (CFG_I(PIN_SDA))
+#define PIN_SCL (CFG_I(PIN_SCL))
 
-#define DISPLAY_BUTTON_GPIO 4       // <-- set to your button pin (GPIO1 is not on the Waveshare ESP32-P4-ETH header)
+#define DISPLAY_BUTTON_GPIO (CFG_I(PIN_BUTTON)) /* -1: no button */
 #define DISPLAY_BUTTON_ACTIVE_LOW 1 // 1 if button shorts to GND with pull-up
 
 #define DISPLAY_TASK_STACK 4096
@@ -743,23 +739,19 @@ static inline esp_err_t phc_ioctl(phc_cmd_t cmd, void *arg)
             cfg.clk_src_period_ns = 12.5f;
             cfg.required_accuracy_ns = 16;
             esp_err_t err = esp_eth_mac_ptp_enable(g_eth_mac, &cfg);
-#if CONFIG_PTP_G8275_2_ENABLE
             /* G.8275.2 port: also timestamp PTP over IPv4/UDP (see g8275_2.h).
              * The PTP enable resets the timestamp control register, so this
              * has to follow every enable. */
-            if (err == ESP_OK)
+            if (err == ESP_OK && CFG_I(PTP_G2_EN))
             {
                 EMAC_PTP.timestamp_ctrl.en_proc_ptp_ipv4_udp = 1;
                 EMAC_PTP.timestamp_ctrl.en_ts4all = 1; /* unicast UDP PTP is not always classified */
             }
-#endif
-#if CONFIG_PTP_G8275_1_ENABLE
             /* G.8275.1 port: frames to 01-80-C2-00-00-0E must be timestamped
              * too; timestamp every frame rather than rely on the MAC's
              * PTP message classification (see g8275_1.h). */
-            if (err == ESP_OK)
+            if (err == ESP_OK && CFG_I(PTP_G1_EN))
                 EMAC_PTP.timestamp_ctrl.en_ts4all = 1;
-#endif
             return err;
         }
         return esp_eth_mac_ptp_disable(g_eth_mac);
@@ -1295,9 +1287,8 @@ static bool phc_start_blocking(void);
 static bool timing_core_bringup(void);
 static void apply_static_ip(esp_netif_t *netif);
 
-/* unused when CONFIG_PTP_DISPLAY_ENABLE=n */
-__attribute__((unused)) static void display_task(void *arg);
-__attribute__((unused)) static void button_task(void *arg);
+static void display_task(void *arg);
+static void button_task(void *arg);
 static void render_screen_main(void);
 static void render_screen_servo(void);
 static void render_screen_gnss(void);
@@ -4650,10 +4641,8 @@ static void bmca_timeout_check(void)
     }
 }
 
-#if CONFIG_PTP_G8275_1_ENABLE
 /* G.8275.1 port (g8275_1.h, included before app_main) */
 static void g1_rx(const uint8_t *eth_frame, size_t eth_len, const struct timespec *hw_ts);
-#endif
 
 static void ptp_rx_task(void *arg)
 {
@@ -4753,15 +4742,13 @@ static void ptp_rx_task(void *arg)
          * Without this gate, a Delay_Req from a neighboring domain was
          * answered with a domain-0 response (cross-domain corruption), and
          * foreign-domain or v1 Announces fed our BMCA. */
-#if CONFIG_PTP_G8275_1_ENABLE
         /* G.8275.1 port runs in its own domain on the same interface */
-        if ((rx_hdr->version_ptp & 0x0F) == 2 &&
-            rx_hdr->domain_number == CONFIG_PTP_G8275_1_DOMAIN)
+        if (CFG_I(PTP_G1_EN) && (rx_hdr->version_ptp & 0x0F) == 2 &&
+            rx_hdr->domain_number == CFG_I(PTP_G1_DOMAIN))
         {
             g1_rx(eth_frame, eth_len, &hw_ts);
             goto timeout_check;
         }
-#endif
         if ((rx_hdr->version_ptp & 0x0F) != 2 ||
             rx_hdr->domain_number != PTP_DOMAIN)
             goto timeout_check;
@@ -5271,7 +5258,8 @@ void led_set_state(led_state_t new_state)
 
 static void led_write(bool on)
 {
-    gpio_set_level(LED_GPIO, LED_ACTIVE_HIGH ? on : !on);
+    if (LED_GPIO >= 0)
+        gpio_set_level(LED_GPIO, LED_ACTIVE_HIGH ? on : !on);
 }
 
 static void led_task(void *arg)
@@ -5347,6 +5335,11 @@ static void led_task(void *arg)
 
 void led_start(void)
 {
+    if (LED_GPIO < 0)
+    {
+        ESP_LOGI(LED_TAG, "no status LED configured (pin.status_led)");
+        return;
+    }
     task_create_tracked(led_task, "led", LED_TASK_STACK, NULL, LED_TASK_PRIO, NULL);
 }
 
@@ -5504,16 +5497,15 @@ static void display_task(void *arg)
      * leave navigation to the user. */
     bool auto_jumped = false;
 
-#if CONFIG_PTP_DISPLAY_CYCLE_S > 0
-    /* Auto-cycle: advance every CONFIG_PTP_DISPLAY_CYCLE_S seconds. A screen
-     * change from elsewhere (button, auto-jump) restarts the interval. */
+    /* Auto-cycle: advance every display.cycle_s seconds (0 = off, live
+     * setting). A screen change from elsewhere (button, auto-jump) restarts
+     * the interval. */
     int64_t cycle_last_ms = esp_timer_get_time() / 1000;
     uint8_t cycle_last_screen = atomic_load(&g_display_screen);
-#endif
 
     while (1)
     {
-#if CONFIG_PTP_DISPLAY_CYCLE_S > 0
+        if (CFG_I(DISP_CYCLE) > 0)
         {
             int64_t now_ms = esp_timer_get_time() / 1000;
             uint8_t cur = atomic_load(&g_display_screen);
@@ -5522,7 +5514,7 @@ static void display_task(void *arg)
                 cycle_last_screen = cur;
                 cycle_last_ms = now_ms;
             }
-            else if (now_ms - cycle_last_ms >= CONFIG_PTP_DISPLAY_CYCLE_S * 1000LL)
+            else if (now_ms - cycle_last_ms >= CFG_I(DISP_CYCLE) * 1000LL)
             {
                 cur = (cur + 1) % DISPLAY_NUM_SCREENS;
                 atomic_store(&g_display_screen, cur);
@@ -5530,7 +5522,6 @@ static void display_task(void *arg)
                 cycle_last_ms = now_ms;
             }
         }
-#endif
 
         if (!auto_jumped && g_timing_error_step != NULL)
         {
@@ -5637,15 +5628,17 @@ static void render_screen_main(void)
     /* Separator line */
     u8g2_DrawHLine(&u8g2, 0, 16, 128);
 
-    /* UTC time (line 2) */
+    /* Time (line 2): local time per setting time.tz, labelled with the
+     * zone abbreviation (UTC when no zone is set). */
     u8g2_SetFont(&u8g2, u8g2_font_6x10_tf);
     if (gnss_valid && gnss_sec > 1577836800LL)
     {
-        struct tm tm_utc;
+        struct tm tm_l;
         time_t t = gnss_sec;
-        gmtime_r(&t, &tm_utc);
-        snprintf(buf, sizeof(buf), "UTC %02d:%02d:%02d",
-                 tm_utc.tm_hour, tm_utc.tm_min, tm_utc.tm_sec);
+        localtime_r(&t, &tm_l);
+        const char *abbr = tzname[tm_l.tm_isdst > 0 ? 1 : 0];
+        snprintf(buf, sizeof(buf), "%.6s %02d:%02d:%02d", (abbr && abbr[0]) ? abbr : "UTC",
+                 tm_l.tm_hour, tm_l.tm_min, tm_l.tm_sec);
     }
     else
     {
@@ -6138,21 +6131,19 @@ static bool parse_ip4(const char *str, uint32_t *out)
 
 static void apply_static_ip(esp_netif_t *netif)
 {
-#if CONFIG_PTP_IP_STATIC
-    ESP_LOGI("IP", "Applying static IP configuration");
-#else
-    ESP_LOGW("IP", "DHCP timeout — applying static IP fallback");
-#endif
+    if (NET_STATIC_MODE)
+        ESP_LOGI("IP", "Applying static IP configuration");
+    else
+        ESP_LOGW("IP", "DHCP timeout — applying static IP fallback");
     esp_netif_ip_info_t ip = {0};
     uint32_t dns = 0;
-    if (!parse_ip4(CONFIG_PTP_STATIC_IP, &ip.ip.addr) || ip.ip.addr == 0 ||
-        !parse_ip4(CONFIG_PTP_STATIC_NETMASK, &ip.netmask.addr) || ip.netmask.addr == 0 ||
-        !parse_ip4(CONFIG_PTP_STATIC_GW, &ip.gw.addr) ||
-        !parse_ip4(CONFIG_PTP_STATIC_DNS, &dns))
+    if (!parse_ip4(CFG_S(NET_IP), &ip.ip.addr) || ip.ip.addr == 0 ||
+        !parse_ip4(CFG_S(NET_MASK), &ip.netmask.addr) || ip.netmask.addr == 0 ||
+        !parse_ip4(CFG_S(NET_GW), &ip.gw.addr) ||
+        !parse_ip4(CFG_S(NET_DNS), &dns))
     {
         ESP_LOGE("IP", "invalid static IP config (ip '%s' mask '%s' gw '%s' dns '%s')",
-                 CONFIG_PTP_STATIC_IP, CONFIG_PTP_STATIC_NETMASK,
-                 CONFIG_PTP_STATIC_GW, CONFIG_PTP_STATIC_DNS);
+                 CFG_S(NET_IP), CFG_S(NET_MASK), CFG_S(NET_GW), CFG_S(NET_DNS));
         return;
     }
 
@@ -6182,7 +6173,7 @@ static void apply_static_ip(esp_netif_t *netif)
 
     ESP_LOGI("IP", "Static IP applied: " IPSTR " / " IPSTR " GW " IPSTR " DNS %s",
              IP2STR(&ip.ip), IP2STR(&ip.netmask), IP2STR(&ip.gw),
-             dns ? CONFIG_PTP_STATIC_DNS : "-");
+             dns ? CFG_S(NET_DNS) : "-");
 }
 
 /* ─────────────────────────────────────────────────────────────────────────
@@ -6209,10 +6200,14 @@ static void dhcp_fallback_task(void *arg)
         /* Link-down gives from before this link-up are stale. */
         xSemaphoreTake(g_link_down_sem, 0);
 
-#if CONFIG_PTP_IP_STATIC
-        /* Static mode: no DHCP at all, (re)apply the address on every link-up. */
-        apply_static_ip(g_eth_netif);
-#else
+        if (NET_STATIC_MODE)
+        {
+            /* Static mode: no DHCP at all, (re)apply the address on every link-up. */
+            apply_static_ip(g_eth_netif);
+            xSemaphoreTake(g_link_down_sem, portMAX_DELAY);
+            ESP_LOGI("IP", "Link down");
+            continue;
+        }
         /* 2. Leaving a static fallback of the previous link: back to DHCP. */
         if (g_static_applied)
         {
@@ -6238,7 +6233,6 @@ static void dhcp_fallback_task(void *arg)
             ESP_LOGI("IP", "Using DHCP-assigned IP");
         else
             apply_static_ip(g_eth_netif); /* 4. no lease in time */
-#endif
 
         /* 5. Block until the link drops (zero CPU between link events). A give
          *    from a bounce that already happened returns at once; step 1 then
@@ -6325,7 +6319,6 @@ static void on_link_up(void)
         ESP_LOGI(TAG, "PTP multicast filter added");
     else
         ESP_LOGW(TAG, "PTP multicast filter add: %s", esp_err_to_name(ferr));
-#if CONFIG_PTP_G8275_1_ENABLE
     {
         /* G.8275.1 non-forwardable PTP address (harmless if forwardable is used) */
         uint8_t ptp_mcast_nf[6] = {0x01, 0x80, 0xC2, 0x00, 0x00, 0x0E};
@@ -6333,7 +6326,6 @@ static void on_link_up(void)
         if (ferr != ESP_OK)
             ESP_LOGW(TAG, "PTP 01-80-C2-00-00-0E filter add: %s", esp_err_to_name(ferr));
     }
-#endif
 
     atomic_store(&g_link_up, true);
 
@@ -6540,11 +6532,12 @@ static esp_err_t ethernet_init(void)
     esp_netif_config_t netif_cfg = ESP_NETIF_DEFAULT_ETH();
     g_eth_netif = esp_netif_new(&netif_cfg);
     esp_netif_attach(g_eth_netif, esp_eth_new_netif_glue(g_eth_hndl));
-#if CONFIG_PTP_IP_STATIC
-    /* Stop the DHCP client before the first link-up, so the netif glue never
-     * starts it (it only auto-starts a client that is still in INIT state). */
-    apply_static_ip(g_eth_netif);
-#endif
+    if (NET_STATIC_MODE)
+    {
+        /* Stop the DHCP client before the first link-up, so the netif glue never
+         * starts it (it only auto-starts a client that is still in INIT state). */
+        apply_static_ip(g_eth_netif);
+    }
     /* DHCP client is started automatically by ESP_NETIF_DEFAULT_ETH. */
 
     /* Derive the hostname string and OLED lines from the eFuse MAC now
@@ -6992,6 +6985,27 @@ static void offset_hist_start(void)
 #include "metrics.h"
 #include "web_server.h"
 
+/* Live settings (no reboot): applied at boot and whenever they change. */
+static void settings_live_changed(cfg_id_t id)
+{
+    switch (id)
+    {
+    case CFG_TIME_TZ:
+        /* Only on boot / change: newlib keeps a little per setenv/tzset. */
+        setenv("TZ", CFG_S(TIME_TZ), 1);
+        tzset();
+        break;
+    case CFG_PTP_PRIO1:
+        atomic_store(&g_priority1, (uint8_t)CFG_I(PTP_PRIO1));
+        break;
+    case CFG_PTP_PRIO2:
+        atomic_store(&g_priority2, (uint8_t)CFG_I(PTP_PRIO2));
+        break;
+    default:
+        break;
+    }
+}
+
 void app_main(void)
 {
     // If your loggin is not working (nothing is being produced at serial output), look at sdkconfig.defaults to know why
@@ -7000,46 +7014,58 @@ void app_main(void)
     // esp_log_level_set("*", ESP_LOG_WARN);
     //  esp_log_level_set("PTP_SERVER", ESP_LOG_INFO);
 
-#if CONFIG_PTP_DISPLAY_ENABLE
-    u8g2_esp32_hal_t u8g2_esp32_hal = U8G2_ESP32_HAL_DEFAULT;
-    u8g2_esp32_hal.bus.i2c.sda = PIN_SDA;
-    u8g2_esp32_hal.bus.i2c.scl = PIN_SCL;
-    u8g2_esp32_hal_init(u8g2_esp32_hal);
+    /* Runtime configuration first: everything below reads it (pins, network,
+     * PTP ports). Then the boot-button factory reset, before the button pin
+     * is used for anything else. */
+    settings_init();
+    settings_boot_button_check();
+    settings_set_live_callback(settings_live_changed);
+    settings_live_changed(CFG_TIME_TZ);
+    settings_live_changed(CFG_PTP_PRIO1);
+    settings_live_changed(CFG_PTP_PRIO2);
 
-#if CONFIG_PTP_DISPLAY_SSD1315
-    u8g2_Setup_ssd1315_i2c_128x64_noname_f(&u8g2, U8G2_R0,
-                                           u8g2_esp32_i2c_byte_cb,
-                                           u8g2_esp32_gpio_and_delay_cb); // init u8g2 structure
-#elif CONFIG_PTP_DISPLAY_SSD1306
-    u8g2_Setup_ssd1306_i2c_128x64_noname_f(&u8g2, U8G2_R0,
-                                           u8g2_esp32_i2c_byte_cb,
-                                           u8g2_esp32_gpio_and_delay_cb); // init u8g2 structure
-#else
-    u8g2_Setup_sh1106_i2c_128x64_noname_f(&u8g2, U8G2_R0,
-                                          // u8x8_byte_sw_i2c,
-                                          u8g2_esp32_i2c_byte_cb,
-                                          u8g2_esp32_gpio_and_delay_cb); // init u8g2 structure
-#endif
+    if (CFG_I(DISP_EN))
+    {
+        u8g2_esp32_hal_t u8g2_esp32_hal = U8G2_ESP32_HAL_DEFAULT;
+        u8g2_esp32_hal.bus.i2c.sda = PIN_SDA;
+        u8g2_esp32_hal.bus.i2c.scl = PIN_SCL;
+        u8g2_esp32_hal_init(u8g2_esp32_hal);
 
-    u8x8_SetI2CAddress(&u8g2.u8x8, 0x78);
-    // u8x8_SetI2CAddress(&u8g2.u8x8, 0x3C << 1);
+        switch (CFG_I(DISP_CTRL))
+        {
+        case 2:
+            u8g2_Setup_ssd1315_i2c_128x64_noname_f(&u8g2, U8G2_R0, u8g2_esp32_i2c_byte_cb,
+                                                   u8g2_esp32_gpio_and_delay_cb);
+            break;
+        case 1:
+            u8g2_Setup_ssd1306_i2c_128x64_noname_f(&u8g2, U8G2_R0, u8g2_esp32_i2c_byte_cb,
+                                                   u8g2_esp32_gpio_and_delay_cb);
+            break;
+        default:
+            u8g2_Setup_sh1106_i2c_128x64_noname_f(&u8g2, U8G2_R0, u8g2_esp32_i2c_byte_cb,
+                                                  u8g2_esp32_gpio_and_delay_cb);
+            break;
+        }
 
-    ESP_LOGI(TAG, "u8g2_InitDisplay");
-    u8g2_InitDisplay(&u8g2); // send init sequence to the display, display is in
-                             // sleep mode after this,
+        u8x8_SetI2CAddress(&u8g2.u8x8, 0x78);
 
-#endif // CONFIG_PTP_DISPLAY_ENABLE
+        ESP_LOGI(TAG, "u8g2_InitDisplay");
+        u8g2_InitDisplay(&u8g2); // send init sequence to the display, display is in
+                                 // sleep mode after this,
+    }
 
     /* Record boot time for uptime display */
     g_boot_time_ms = esp_timer_get_time() / 1000;
 
-#if CONFIG_PTP_DISPLAY_ENABLE
-    /* Launch button + display tasks (low priority — never block timing-critical work) */
-    task_create_tracked(button_task, "btn", BUTTON_TASK_STACK, NULL, BUTTON_TASK_PRIO, NULL);
-    task_create_tracked(display_task, "display", DISPLAY_TASK_STACK, NULL, DISPLAY_TASK_PRIO, NULL);
-#else
-    ESP_LOGI(TAG, "OLED display + button disabled (CONFIG_PTP_DISPLAY_ENABLE=n)");
-#endif
+    if (CFG_I(DISP_EN))
+    {
+        /* Launch button + display tasks (low priority — never block timing-critical work) */
+        if (DISPLAY_BUTTON_GPIO >= 0)
+            task_create_tracked(button_task, "btn", BUTTON_TASK_STACK, NULL, BUTTON_TASK_PRIO, NULL);
+        task_create_tracked(display_task, "display", DISPLAY_TASK_STACK, NULL, DISPLAY_TASK_PRIO, NULL);
+    }
+    else
+        ESP_LOGI(TAG, "OLED display + button disabled (display.enable)");
 
     /* ─────────────────────────────────────────────────────────────────────
      * Order matters: every dependency of pps_isr_handler must exist BEFORE
@@ -7096,7 +7122,14 @@ void app_main(void)
      * without any per-event re-application.  Logging (success and the
      * specific CONFIG_LWIP_MAX_HOSTNAME_LEN hint on failure) is owned
      * by the component. */
-    if (g_hostname[0])
+    if (CFG_S(NET_HOSTNAME)[0])
+    {
+        /* net.hostname overrides the MAC-derived name */
+        snprintf(g_hostname, sizeof(g_hostname), "%s", CFG_S(NET_HOSTNAME));
+        esp_err_t herr = esp_netif_set_hostname(g_eth_netif, g_hostname);
+        ESP_LOGI("ETH", "hostname %s (net.hostname): %s", g_hostname, esp_err_to_name(herr));
+    }
+    else if (g_hostname[0])
         mac_hostname_apply(g_eth_netif, g_hostname);
 
     /* Now safe to arm the PPS GPIO interrupt: g_pps_sem and g_eth_hndl exist. */
@@ -7108,7 +7141,8 @@ void app_main(void)
      * disciplines to GNSS, independent of link. */
     led_start();
     led_set_state(LED_STATE_NO_LINK);
-    task_create_tracked(pps_led_task, "pps_led", PPS_LED_TASK_STACK, NULL, 1, NULL);
+    if (PPS_LED_GPIO >= 0)
+        task_create_tracked(pps_led_task, "pps_led", PPS_LED_TASK_STACK, NULL, 1, NULL);
 
     /* Bring up the timing core NOW — driver is started, so the PHC and L2TAP
      * can come up without waiting for a peer/link. This is the architectural
@@ -7205,11 +7239,11 @@ void app_main(void)
     /* NTP server (UDP 123), below every timing task — see ntp_server.h */
     ntp_server_start();
 
-    /* G.8275.2 unicast PTP over UDP/IPv4 (no-op if disabled in Kconfig) */
-    g8275_2_start();
-#if CONFIG_PTP_G8275_1_ENABLE
-    g8275_1_start();
-#endif
+    /* G.8275.2 unicast PTP over UDP/IPv4, G.8275.1 Layer-2 (settings ptp.*) */
+    if (CFG_I(PTP_G2_EN))
+        g8275_2_start();
+    if (CFG_I(PTP_G1_EN))
+        g8275_1_start();
 
     /* 1 Hz offset history for the web graph */
     offset_hist_start();
@@ -7226,4 +7260,5 @@ void app_main(void)
     /* Optional: also kick off DHCP-fallback watcher so it runs in background
      * once link comes up. The IP event handler already handles this. */
     web_server_start();
+    settings_net_guard_start(); /* roll back untested network settings if nobody reaches us */
 }

@@ -346,7 +346,6 @@ static esp_err_t metrics_handler(httpd_req_t *req)
         }
     }
 
-#if CONFIG_PTP_G8275_1_ENABLE
     mw_g(w, "ptpgm_g8275_1_up", "gauge", "G.8275.1 port is running.", g1_running ? 1 : 0);
     mw_g(w, "ptpgm_g8275_1_peers_active", "gauge", "G.8275.1 peers that sent a Delay_Req in the last 30 s.", g1_active_peers());
     mw_g(w, "ptpgm_g8275_1_sync_sent_total", "counter", "G.8275.1 Sync (+Follow_Up) sent.", atomic_load(&g1_sync_tx));
@@ -358,8 +357,6 @@ static esp_err_t metrics_handler(httpd_req_t *req)
     mw_g(w, "ptpgm_g8275_1_sync_without_tx_timestamp_total", "counter", "G.8275.1 Sync sent with a software timestamp.", atomic_load(&g1_txts_fallback));
     mw_g(w, "ptpgm_g8275_1_tx_errors_total", "counter", "G.8275.1 messages the EMAC did not accept.", atomic_load(&g1_tx_errors));
     mw_g(w, "ptpgm_g8275_1_foreign_announce_received_total", "counter", "Announce from other clocks in the G.8275.1 domain (ignored).", atomic_load(&g1_foreign_announce));
-#endif
-#if CONFIG_PTP_G8275_2_ENABLE
     /* ── G.8275.2 (PTP over UDP, unicast) ── */
     mw_g(w, "ptpgm_g8275_2_up", "gauge", "G.8275.2 UDP port is listening.", g2_running ? 1 : 0);
     mw_g(w, "ptpgm_g8275_2_clients_active", "gauge", "G.8275.2 clients with an active grant.", g2_active_clients());
@@ -374,7 +371,6 @@ static esp_err_t metrics_handler(httpd_req_t *req)
     mw_g(w, "ptpgm_g8275_2_delay_req_without_timestamp_total", "counter", "Delay_Req without a hardware RX timestamp (not answered).", g2_dreq_no_ts);
     mw_g(w, "ptpgm_g8275_2_tx_no_mac_total", "counter", "Messages not sent: next-hop MAC unknown.", g2_tx_no_mac);
     mw_g(w, "ptpgm_g8275_2_tx_errors_total", "counter", "Messages the EMAC did not accept.", g2_tx_errors);
-#endif
 
     /* ── NTP ── */
     mw_g(w, "ptpgm_ntp_up", "gauge", "NTP server socket is listening.", g_ntp_running ? 1 : 0);

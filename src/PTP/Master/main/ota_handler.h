@@ -104,21 +104,9 @@ static void ota_reboot_task(void *arg)
  *  nothing. What matters is that, for two equal-length candidates, the
  *  loop visits every byte regardless of where the first mismatch occurs.
  * --------------------------------------------------------------------------- */
-static bool ota_ct_streq(const char *a, const char *b)
-{
-    size_t la = strlen(a);
-    size_t lb = strlen(b);
-    if (la != lb)
-        return false;
-    int diff = 0;
-    for (size_t i = 0; i < la; i++)
-    {
-        diff |= (unsigned char)a[i] ^ (unsigned char)b[i];
-    }
-    return diff == 0;
-}
 
-/* Verify HTTP Basic Auth against OTA_BASIC_AUTH_B64. On success returns
+/* Verify HTTP Basic Auth against the admin credential (settings
+ * auth.password, else the build-time one from password.txt). On success returns
  * ESP_OK and leaves the response untouched (caller proceeds). On failure
  * sends a 401 (or 503 if the credential isn't configured) and returns
  * ESP_FAIL — caller MUST propagate ESP_FAIL without sending its own
@@ -127,16 +115,14 @@ static esp_err_t ota_check_basic_auth(httpd_req_t *req)
 {
     /* Fail closed if the credential macro is still the sentinel. We don't
      * want a half-configured build to silently allow anyone in. */
-    if (ota_ct_streq(OTA_BASIC_AUTH_B64, "REPLACE_ME"))
+    if (!settings_auth_configured())
     {
-        ESP_LOGE(OTA_TAG, "OTA credential not configured "
-                          "(see ota_credentials.h) — rejecting upload");
+        ESP_LOGE(OTA_TAG, "no admin credential configured — rejecting request");
         httpd_resp_set_status(req, "503 Service Unavailable");
         httpd_resp_set_type(req, "text/plain");
         httpd_resp_sendstr(req,
-                           "OTA is disabled on this device: no credential is configured "
-                           "in ota_credentials.h. Set OTA_BASIC_AUTH_B64, rebuild, and "
-                           "flash once over UART to enable network OTA.\n");
+                           "This device has no admin password yet: set auth.password on the "
+                           "settings page (/settings) first.\n");
         return ESP_FAIL;
     }
 
@@ -166,7 +152,7 @@ static esp_err_t ota_check_basic_auth(httpd_req_t *req)
         goto challenge;
     }
 
-    if (!ota_ct_streq(auth + plen, OTA_BASIC_AUTH_B64))
+    if (!settings_auth_check(auth + plen))
     {
         goto challenge;
     }

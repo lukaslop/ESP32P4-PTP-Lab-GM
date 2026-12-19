@@ -124,6 +124,7 @@ static const char *WEB_TAG = "WEB";
  * --------------------------------------------------------------------------- */
 static esp_err_t root_handler(httpd_req_t *req)
 {
+    settings_net_confirm();
     httpd_resp_set_type(req, "text/html; charset=utf-8");
     httpd_resp_set_hdr(req, "Cache-Control", "no-cache, no-store, must-revalidate");
     return httpd_resp_send(req, STATUS_PAGE_HTML, HTTPD_RESP_USE_STRLEN);
@@ -280,6 +281,7 @@ static size_t web_append_bmca(char *buf, size_t cap, size_t off,
  * --------------------------------------------------------------------------- */
 static esp_err_t status_handler(httpd_req_t *req)
 {
+    settings_net_confirm(); /* someone reached us: keep new network settings */
     /* ---------- snapshot every global into local variables ---------- */
     bool   link_up      = atomic_load(&g_link_up);
     bool   l2tap_ready  = atomic_load(&g_l2tap_ready);
@@ -611,9 +613,19 @@ static esp_err_t status_handler(httpd_req_t *req)
         bool tvalid = g_phc_ready && (st == LED_STATE_LOCKED || st == LED_STATE_HOLDOVER);
         off = web_append(buf, BUF_SZ, off, "\"utc_ms\":%lld,\"time_valid\":%s,",
                          utc_ms, tvalid ? "true" : "false");
+        /* Time zone (setting time.tz) for the page clock: offset and
+         * abbreviation in force right now. */
+        time_t us = (time_t)(utc_ms / 1000);
+        struct tm lt;
+        localtime_r(&us, &lt);
+        long tz_off = (long)(my_timegm(&lt) - us);
+        off = web_append(buf, BUF_SZ, off, "\"tz\":{\"posix\":\"%s\",\"offset_s\":%ld,\"abbr\":\"%s\"},",
+                         CFG_S(TIME_TZ), tz_off, tzname[lt.tm_isdst > 0 ? 1 : 0]);
+        off = web_append(buf, BUF_SZ, off, "\"settings\":{\"reboot_required\":%s,\"net_guard\":%s},",
+                         settings_reboot_required() ? "true" : "false",
+                         settings_net_guard_active() ? "true" : "false");
     }
 
-#if CONFIG_PTP_G8275_1_ENABLE
     off = web_append(buf, BUF_SZ, off,
         "\"g8275_1\":{\"running\":%s,\"domain\":%d,\"dst_mac\":\"%02x-%02x-%02x-%02x-%02x-%02x\","
         "\"peers_active\":%d,\"sync_tx\":%" PRIu32 ",\"announce_tx\":%" PRIu32 ",\"delay_req_rx\":%" PRIu32
@@ -624,9 +636,7 @@ static esp_err_t status_handler(httpd_req_t *req)
         atomic_load(&g1_sync_tx), atomic_load(&g1_ann_tx), atomic_load(&g1_dreq_rx),
         atomic_load(&g1_dresp_tx), atomic_load(&g1_dreq_no_ts), atomic_load(&g1_dreq_drops),
         atomic_load(&g1_txts_fallback), atomic_load(&g1_tx_errors), atomic_load(&g1_foreign_announce));
-#endif
 
-#if CONFIG_PTP_G8275_2_ENABLE
     off = web_append(buf, BUF_SZ, off,
         "\"g8275_2\":{\"running\":%s,\"domain\":%d,\"clients_active\":%d,\"signaling_rx\":%" PRIu32
         ",\"grants\":%" PRIu32 ",\"denials\":%" PRIu32 ",\"cancels\":%" PRIu32 ",\"sync_tx\":%" PRIu32
@@ -636,7 +646,6 @@ static esp_err_t status_handler(httpd_req_t *req)
         g2_running ? "true" : "false", G2_DOMAIN, g2_active_clients(), g2_signaling_rx, g2_grants, g2_denials,
         g2_cancels, g2_sync_tx, g2_ann_tx, g2_dreq_rx, g2_dresp_tx, g2_dreq_no_ts, g2_tx_no_mac, g2_tx_errors,
         g2_rx_dreq_frames, g2_rx_dreq_ts);
-#endif
 
     off = web_append(buf, BUF_SZ, off,
         "\"ntp\":{\"running\":%s,\"requests\":%" PRIu32 ",\"unsync_replies\":%" PRIu32
@@ -858,7 +867,6 @@ static esp_err_t clients_handler(httpd_req_t *req)
             (long long)((now_ms - s->first_seen_ms) / 1000), (long long)((now_ms - s->last_seen_ms) / 1000));
         first = false;
     }
-#if CONFIG_PTP_G8275_1_ENABLE
     off = web_append(buf, BUF_SZ, off, "],\"g8275_1\":[");
     {
         g1_peer_t pe[G1_PEER_MAX];
@@ -881,8 +889,6 @@ static esp_err_t clients_handler(httpd_req_t *req)
             f1 = false;
         }
     }
-#endif
-#if CONFIG_PTP_G8275_2_ENABLE
     off = web_append(buf, BUF_SZ, off, "],\"unicast\":[");
     {
         g2_client_t uc[G2_MAX_CLIENTS];
@@ -916,7 +922,6 @@ static esp_err_t clients_handler(httpd_req_t *req)
             f2 = false;
         }
     }
-#endif
     off = web_append(buf, BUF_SZ, off, "],\"ntp\":[");
     first = true;
     for (int i = 0; i < NTP_CLIENT_TRACK_MAX; i++)
@@ -1205,6 +1210,162 @@ static void web_reboot_task(void *arg)
     esp_restart();
 }
 
+/* ----------------------------------------------------------------------------
+ *  Settings (settings.h)
+ *
+ *  GET  /settings              -> settings page (renders from the schema)
+ *  GET  /api/settings          -> schema + stored/active values (no secrets)
+ *  POST /api/settings          -> {"key":value,...}, all-or-nothing; admin
+ *                                 auth, Content-Type application/json (not
+ *                                 CORS-safelisted, so no cross-site posts)
+ *  POST /api/settings/reset    -> ?key=<key> or everything; admin auth
+ *  GET  /api/settings/export   -> changed settings as JSON (import = POST)
+ *
+ *  Without any admin credential (no password.txt in the build and none set),
+ *  the only accepted change is setting auth.password.
+ * --------------------------------------------------------------------------- */
+extern const char settings_html_start[] asm("_binary_settings_html_start");
+extern const char settings_html_end[] asm("_binary_settings_html_end");
+
+static esp_err_t settings_page_handler(httpd_req_t *req)
+{
+    settings_net_confirm();
+    httpd_resp_set_type(req, "text/html; charset=utf-8");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-cache, no-store, must-revalidate");
+    return httpd_resp_send(req, settings_html_start, settings_html_end - settings_html_start - 1);
+}
+
+static esp_err_t settings_send_json(httpd_req_t *req, size_t (*fn)(char *, size_t), const char *disp)
+{
+    size_t cap = 16384;
+    char *buf = malloc(cap);
+    if (!buf)
+        return httpd_resp_send_500(req);
+    size_t len = fn(buf, cap);
+    if (len >= cap)
+    {
+        free(buf);
+        cap = len + 256;
+        buf = malloc(cap);
+        if (!buf)
+            return httpd_resp_send_500(req);
+        len = fn(buf, cap);
+    }
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    if (disp)
+        httpd_resp_set_hdr(req, "Content-Disposition", disp);
+    esp_err_t r = httpd_resp_send(req, buf, len);
+    free(buf);
+    return r;
+}
+
+static esp_err_t settings_get_handler(httpd_req_t *req)
+{
+    settings_net_confirm();
+    return settings_send_json(req, settings_schema_json, NULL);
+}
+
+static esp_err_t settings_export_handler(httpd_req_t *req)
+{
+    return settings_send_json(req, settings_export_json, "attachment; filename=\"ptp-master-settings.json\"");
+}
+
+static esp_err_t settings_json_error(httpd_req_t *req, const char *status, const char *msg)
+{
+    char out[320];
+    size_t o = 0;
+    o += snprintf(out, sizeof(out), "{\"error\":\"");
+    for (const char *p = msg; *p && o < sizeof(out) - 4; p++)
+    {
+        if (*p == '"' || *p == '\\')
+            out[o++] = '\\';
+        out[o++] = (*p >= 0x20) ? *p : ' ';
+    }
+    snprintf(out + o, sizeof(out) - o, "\"}");
+    httpd_resp_set_status(req, status);
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_sendstr(req, out);
+}
+
+static esp_err_t settings_post_handler(httpd_req_t *req)
+{
+    settings_net_confirm();
+    char ct[64] = {0};
+    if (httpd_req_get_hdr_value_str(req, "Content-Type", ct, sizeof(ct)) != ESP_OK ||
+        strncasecmp(ct, "application/json", 16) != 0)
+        return settings_json_error(req, "415 Unsupported Media Type", "Content-Type must be application/json");
+    if (req->content_len <= 0 || req->content_len > 6144)
+        return settings_json_error(req, "400 Bad Request", "body missing or too large");
+
+    char *body = malloc(req->content_len + 1);
+    if (!body)
+        return httpd_resp_send_500(req);
+    int got = 0;
+    while (got < req->content_len)
+    {
+        int r = httpd_req_recv(req, body + got, req->content_len - got);
+        if (r <= 0)
+        {
+            free(body);
+            return ESP_FAIL;
+        }
+        got += r;
+    }
+    body[got] = '\0';
+
+    const char *keys[CFG_COUNT + 8], *vals[CFG_COUNT + 8];
+    int n = settings_parse_flat_json(body, keys, vals, CFG_COUNT + 8);
+    if (n < 0)
+    {
+        free(body);
+        return settings_json_error(req, "400 Bad Request", "body must be a flat JSON object {\"key\":value,...}");
+    }
+
+    /* First-time setup: without any credential only auth.password may be set. */
+    bool open_setup = !settings_auth_configured();
+    if (open_setup)
+    {
+        for (int i = 0; i < n; i++)
+            if (strcmp(keys[i], "auth.password") != 0)
+            {
+                free(body);
+                return settings_json_error(req, "403 Forbidden", "set auth.password first");
+            }
+    }
+    else if (ota_check_basic_auth(req) != ESP_OK)
+    {
+        free(body);
+        return ESP_FAIL;
+    }
+
+    char err[200];
+    esp_err_t e = settings_set_batch(keys, vals, n, err, sizeof(err));
+    free(body);
+    if (e != ESP_OK)
+        return settings_json_error(req, "400 Bad Request", err);
+    char out[96];
+    snprintf(out, sizeof(out), "{\"ok\":true,\"reboot_required\":%s}", settings_reboot_required() ? "true" : "false");
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_sendstr(req, out);
+}
+
+static esp_err_t settings_reset_handler(httpd_req_t *req)
+{
+    if (ota_check_basic_auth(req) != ESP_OK)
+        return ESP_FAIL;
+    char q[96] = {0}, key[64] = {0};
+    bool have_key = httpd_req_get_url_query_str(req, q, sizeof(q)) == ESP_OK &&
+                    httpd_query_key_value(q, "key", key, sizeof(key)) == ESP_OK && key[0];
+    esp_err_t e = settings_reset(have_key ? key : NULL);
+    if (e != ESP_OK)
+        return settings_json_error(req, "400 Bad Request", have_key ? "unknown setting" : "reset failed");
+    char out[96];
+    snprintf(out, sizeof(out), "{\"ok\":true,\"reboot_required\":%s}", settings_reboot_required() ? "true" : "false");
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_sendstr(req, out);
+}
+
 static esp_err_t reboot_handler(httpd_req_t *req)
 {
     if (ota_check_basic_auth(req) != ESP_OK)
@@ -1261,7 +1422,7 @@ static httpd_handle_t web_server_start(void)
     config.server_port      = 80;
     config.ctrl_port        = 32768;        /* default; explicit for clarity */
     config.max_open_sockets = 8;            /* page polls 5 endpoints in parallel; needs CONFIG_LWIP_MAX_SOCKETS >= 11 (+1 NTP) */
-    config.max_uri_handlers = 16; /* +2: /api/gnss/raw, /api/gnss/cmd (LG290P) */           /* /, status, OTA x3, bmca x2, reboot, sats, clients, offsets, metrics (12 used) */
+    config.max_uri_handlers = 24; /* +5: settings page/API */ /* +2: /api/gnss/raw, /api/gnss/cmd (LG290P) */           /* /, status, OTA x3, bmca x2, reboot, sats, clients, offsets, metrics (12 used) */
     config.stack_size       = 8192;         /* OTA needs slightly more stack */
     config.lru_purge_enable = true;
     config.recv_wait_timeout = 30;          /* OTA: large uploads can pause */
@@ -1331,6 +1492,16 @@ static httpd_handle_t web_server_start(void)
 
     httpd_register_uri_handler(server, &uri_root);
     httpd_register_uri_handler(server, &uri_status);
+    static const httpd_uri_t uri_settings_page = {.uri = "/settings", .method = HTTP_GET, .handler = settings_page_handler};
+    static const httpd_uri_t uri_settings_get = {.uri = "/api/settings", .method = HTTP_GET, .handler = settings_get_handler};
+    static const httpd_uri_t uri_settings_post = {.uri = "/api/settings", .method = HTTP_POST, .handler = settings_post_handler};
+    static const httpd_uri_t uri_settings_reset = {.uri = "/api/settings/reset", .method = HTTP_POST, .handler = settings_reset_handler};
+    static const httpd_uri_t uri_settings_export = {.uri = "/api/settings/export", .method = HTTP_GET, .handler = settings_export_handler};
+    httpd_register_uri_handler(server, &uri_settings_page);
+    httpd_register_uri_handler(server, &uri_settings_get);
+    httpd_register_uri_handler(server, &uri_settings_post);
+    httpd_register_uri_handler(server, &uri_settings_reset);
+    httpd_register_uri_handler(server, &uri_settings_export);
     httpd_register_uri_handler(server, &uri_ota_page);
     httpd_register_uri_handler(server, &uri_ota_info);
     httpd_register_uri_handler(server, &uri_ota_upload);

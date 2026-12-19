@@ -26,9 +26,8 @@
 #ifndef G8275_1_H
 #define G8275_1_H
 
-#if CONFIG_PTP_G8275_1_ENABLE
 
-#define G1_DOMAIN CONFIG_PTP_G8275_1_DOMAIN
+#define G1_DOMAIN ((int)CFG_I(PTP_G1_DOMAIN)) /* setting ptp.g8275_1_domain */
 #define G1_LOG_SYNC (-4)      /* 16/s */
 #define G1_LOG_ANNOUNCE (-3)  /* 8/s */
 #define G1_LOG_DELAY_REQ (-4) /* 16/s, advertised in Delay_Resp */
@@ -37,11 +36,10 @@
 #define G1_PEER_MAX 8
 #define G1_PEER_TIMEOUT_MS 30000
 
-#if CONFIG_PTP_G8275_1_MAC_FORWARDABLE
-static const uint8_t G1_MCAST_MAC[6] = {0x01, 0x1B, 0x19, 0x00, 0x00, 0x00};
-#else
-static const uint8_t G1_MCAST_MAC[6] = {0x01, 0x80, 0xC2, 0x00, 0x00, 0x0E};
-#endif
+/* setting ptp.g8275_1_mac: forwardable / non-forwardable */
+static const uint8_t g1_mac_fwd[6] = {0x01, 0x1B, 0x19, 0x00, 0x00, 0x00};
+static const uint8_t g1_mac_nonfwd[6] = {0x01, 0x80, 0xC2, 0x00, 0x00, 0x0E};
+#define G1_MCAST_MAC (CFG_I(PTP_G1_MAC) ? g1_mac_fwd : g1_mac_nonfwd)
 
 typedef struct
 {
@@ -298,5 +296,4 @@ static void g8275_1_start(void)
     task_create_tracked(g1_task, "g8275_1", 4096, NULL, 5, NULL);
 }
 
-#endif /* CONFIG_PTP_G8275_1_ENABLE */
 #endif /* G8275_1_H */

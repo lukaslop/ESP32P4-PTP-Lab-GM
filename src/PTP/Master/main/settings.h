@@ -1,0 +1,240 @@
+/* ============================================================================
+ *  settings.h  --  runtime configuration (NVS), set by the end user
+ *
+ *  Every user-settable value is described once in SETTINGS_TABLE below: key,
+ *  type, range, default (from Kconfig, so a build still carries sensible
+ *  factory defaults) and whether it applies live or after a reboot. The web
+ *  settings page renders itself from settings_schema_json(); a future CLI
+ *  uses the same string API (settings_get / settings_set_batch /
+ *  settings_reset), so there is exactly one place for parsing and
+ *  validation.
+ *
+ *  Values:
+ *    - "stored"  = what is in NVS (or the default), shown and edited by the UI
+ *    - "active"  = what this boot runs with (CFG_I / CFG_S). Live settings
+ *                  update it immediately, the others at the next boot.
+ *  Only values that differ from the default are kept in NVS.
+ *
+ *  Safety nets:
+ *    - Network changes are guarded: after the reboot the unit must be
+ *      reached over HTTP within SETTINGS_NET_GUARD_S, otherwise the previous
+ *      network settings are restored and it reboots again.
+ *    - Holding the button (pin.button) for 5 s during boot erases all
+ *      settings (factory defaults).
+ * ============================================================================ */
+#ifndef SETTINGS_H
+#define SETTINGS_H
+
+#include <stdint.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include "esp_err.h"
+#include "sdkconfig.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef enum
+{
+    ST_BOOL,   /* 0/1, JSON true/false */
+    ST_INT,    /* min..max */
+    ST_ENUM,   /* index into opts "a|b|c", JSON string */
+    ST_STR,    /* max = max length, validated per key */
+    ST_IP4,    /* dotted quad; min = 1: required, 0: may be empty */
+    ST_GPIO,   /* header GPIO; min = 1: optional (-1 = not connected) */
+    ST_SECRET, /* write-only string, never reported back */
+} setting_type_t;
+
+#define SF_REBOOT 0x01 /* takes effect after a reboot */
+#define SF_NET 0x02    /* network setting: guarded by the rollback timer */
+
+/* X(id, key, nvs_key, type, int_default, str_default, min, max, opts, flags, group, label, help) */
+#define SETTINGS_TABLE(X)                                                                                         \
+    X(NET_MODE, "net.mode", "n_mode", ST_ENUM, SETTINGS_DEF_NET_MODE, NULL, 0, 1, "dhcp|static",                  \
+      SF_REBOOT | SF_NET, "network", "Address configuration",                                                      \
+      "dhcp: DHCP, with the static address as fallback if no server answers. static: always the static address.") \
+    X(NET_DHCP_TIMEOUT, "net.dhcp_fallback_s", "n_dhto", ST_INT, CONFIG_PTP_DHCP_FALLBACK_TIMEOUT_MS / 1000, NULL, \
+      0, 600, NULL, SF_REBOOT | SF_NET, "network", "DHCP fallback after (s)",                                      \
+      "Use the static address if DHCP does not answer within this time after link-up. 0 = never.")                \
+    X(NET_IP, "net.ip", "n_ip", ST_IP4, 0, CONFIG_PTP_STATIC_IP, 1, 0, NULL, SF_REBOOT | SF_NET, "network",       \
+      "Static IP address", "Static address, also the DHCP fallback.")                                             \
+    X(NET_MASK, "net.netmask", "n_mask", ST_IP4, 0, CONFIG_PTP_STATIC_NETMASK, 1, 0, NULL, SF_REBOOT | SF_NET,    \
+      "network", "Netmask", NULL)                                                                                  \
+    X(NET_GW, "net.gateway", "n_gw", ST_IP4, 0, CONFIG_PTP_STATIC_GW, 0, 0, NULL, SF_REBOOT | SF_NET, "network",  \
+      "Default gateway", "Router for other subnets. Empty: only the local subnet is reachable.")                  \
+    X(NET_DNS, "net.dns", "n_dns", ST_IP4, 0, CONFIG_PTP_STATIC_DNS, 0, 0, NULL, SF_REBOOT | SF_NET, "network",   \
+      "DNS server", "Optional, static mode only.")                                                                \
+    X(NET_HOSTNAME, "net.hostname", "n_host", ST_STR, 0, "", 0, 31, NULL, SF_REBOOT | SF_NET, "network",          \
+      "Hostname", "Empty: derived from the MAC address.")                                                         \
+    X(TIME_TZ, "time.tz", "t_tz", ST_STR, 0, "UTC0", 1, 63, NULL, 0, "time", "Time zone",                         \
+      "POSIX TZ string for the display and the web page, e.g. CET-1CEST,M3.5.0,M10.5.0/3. PTP itself is always TAI.") \
+    X(PTP_PRIO1, "ptp.priority1", "p_pr1", ST_INT, 128, NULL, 0, 255, NULL, 0, "ptp", "Priority 1",               \
+      "BMCA priority1 of all PTP ports (lower wins).")                                                            \
+    X(PTP_PRIO2, "ptp.priority2", "p_pr2", ST_INT, 128, NULL, 0, 255, NULL, 0, "ptp", "Priority 2", NULL)          \
+    X(PTP_G1_EN, "ptp.g8275_1", "p_g1", ST_BOOL, SETTINGS_DEF_G1_EN, NULL, 0, 1, NULL, SF_REBOOT, "ptp",           \
+      "G.8275.1 (Layer 2)", "ITU-T G.8275.1 master port (Layer-2 multicast).")                                    \
+    X(PTP_G1_DOMAIN, "ptp.g8275_1_domain", "p_g1d", ST_INT, SETTINGS_DEF_G1_DOMAIN, NULL, 24, 43, NULL, SF_REBOOT, \
+      "ptp", "G.8275.1 domain", NULL)                                                                              \
+    X(PTP_G1_MAC, "ptp.g8275_1_mac", "p_g1m", ST_ENUM, SETTINGS_DEF_G1_MAC, NULL, 0, 1,                            \
+      "non-forwardable|forwardable", SF_REBOOT, "ptp", "G.8275.1 destination MAC",                                \
+      "non-forwardable: 01-80-C2-00-00-0E (boundary clocks). forwardable: 01-1B-19-00-00-00 (also crosses "       \
+      "transparent clocks and ordinary switches).")                                                               \
+    X(PTP_G2_EN, "ptp.g8275_2", "p_g2", ST_BOOL, SETTINGS_DEF_G2_EN, NULL, 0, 1, NULL, SF_REBOOT, "ptp",           \
+      "G.8275.2 (UDP unicast)", "ITU-T G.8275.2 master port (UDP/IPv4, unicast negotiation).")                    \
+    X(PTP_G2_DOMAIN, "ptp.g8275_2_domain", "p_g2d", ST_INT, SETTINGS_DEF_G2_DOMAIN, NULL, 44, 63, NULL, SF_REBOOT, \
+      "ptp", "G.8275.2 domain", NULL)                                                                              \
+    X(DISP_EN, "display.enable", "d_en", ST_BOOL, SETTINGS_DEF_DISP_EN, NULL, 0, 1, NULL, SF_REBOOT, "display",    \
+      "OLED display", "128x64 I2C OLED and the screen button.")                                                   \
+    X(DISP_CTRL, "display.controller", "d_ctl", ST_ENUM, SETTINGS_DEF_DISP_CTRL, NULL, 0, 2,                       \
+      "sh1106|ssd1306|ssd1315", SF_REBOOT, "display", "Controller", "SH1106: 1.3\" modules, SSD1306/SSD1315: 0.96\".") \
+    X(DISP_CYCLE, "display.cycle_s", "d_cyc", ST_INT, SETTINGS_DEF_DISP_CYCLE, NULL, 0, 3600, NULL, 0, "display",  \
+      "Cycle screens every (s)", "0 = only with the button.")                                                     \
+    X(PIN_GNSS_RX, "pin.gnss_rx", "g_rx", ST_GPIO, CONFIG_PTP_GNSS_RX_GPIO, NULL, 0, 0, NULL, SF_REBOOT, "pins",    \
+      "GNSS RX (module TX)", NULL)                                                                                 \
+    X(PIN_GNSS_TX, "pin.gnss_tx", "g_tx", ST_GPIO, CONFIG_PTP_GNSS_TX_GPIO, NULL, 0, 0, NULL, SF_REBOOT, "pins",    \
+      "GNSS TX (module RX)", NULL)                                                                                 \
+    X(PIN_PPS, "pin.pps", "g_pps", ST_GPIO, 20, NULL, 0, 0, NULL, SF_REBOOT, "pins", "GNSS PPS", NULL)             \
+    X(PIN_LED, "pin.status_led", "g_led", ST_GPIO, 2, NULL, 1, 0, NULL, SF_REBOOT, "pins", "Status LED", NULL)      \
+    X(PIN_PPS_LED, "pin.pps_led", "g_pled", ST_GPIO, 3, NULL, 1, 0, NULL, SF_REBOOT, "pins", "PPS LED", NULL)       \
+    X(PIN_BUTTON, "pin.button", "g_btn", ST_GPIO, 4, NULL, 1, 0, NULL, SF_REBOOT, "pins", "Button",                \
+      "Display screens; held for 5 s at power-up: factory reset of all settings.")                                \
+    X(PIN_SDA, "pin.i2c_sda", "g_sda", ST_GPIO, 7, NULL, 1, 0, NULL, SF_REBOOT, "pins", "Display I2C SDA", NULL)    \
+    X(PIN_SCL, "pin.i2c_scl", "g_scl", ST_GPIO, 8, NULL, 1, 0, NULL, SF_REBOOT, "pins", "Display I2C SCL", NULL)    \
+    X(AUTH_PASS, "auth.password", "a_cred", ST_SECRET, 0, "", 0, 96, NULL, 0, "security",                          \
+      "Admin password", "\"password\" (user admin) or \"user:password\". Protects settings, OTA and reboot. "     \
+      "Empty: keep the current one.")
+
+typedef enum
+{
+#define SETTINGS_ENUM_ID(id, ...) CFG_##id,
+    SETTINGS_TABLE(SETTINGS_ENUM_ID)
+#undef SETTINGS_ENUM_ID
+        CFG_COUNT
+} cfg_id_t;
+
+/* Kconfig-derived defaults used in the table. */
+#if CONFIG_PTP_IP_STATIC
+#define SETTINGS_DEF_NET_MODE 1
+#else
+#define SETTINGS_DEF_NET_MODE 0
+#endif
+#ifndef CONFIG_PTP_DHCP_FALLBACK_TIMEOUT_MS
+#define CONFIG_PTP_DHCP_FALLBACK_TIMEOUT_MS 0
+#endif
+#ifndef CONFIG_PTP_STATIC_GW
+#define CONFIG_PTP_STATIC_GW ""
+#endif
+#ifndef CONFIG_PTP_STATIC_DNS
+#define CONFIG_PTP_STATIC_DNS ""
+#endif
+#if CONFIG_PTP_G8275_1_ENABLE
+#define SETTINGS_DEF_G1_EN 1
+#define SETTINGS_DEF_G1_DOMAIN CONFIG_PTP_G8275_1_DOMAIN
+#else
+#define SETTINGS_DEF_G1_EN 0
+#define SETTINGS_DEF_G1_DOMAIN 24
+#endif
+#if CONFIG_PTP_G8275_1_MAC_FORWARDABLE
+#define SETTINGS_DEF_G1_MAC 1
+#else
+#define SETTINGS_DEF_G1_MAC 0
+#endif
+#if CONFIG_PTP_G8275_2_ENABLE
+#define SETTINGS_DEF_G2_EN 1
+#define SETTINGS_DEF_G2_DOMAIN CONFIG_PTP_G8275_2_DOMAIN
+#else
+#define SETTINGS_DEF_G2_EN 0
+#define SETTINGS_DEF_G2_DOMAIN 44
+#endif
+#if CONFIG_PTP_DISPLAY_ENABLE
+#define SETTINGS_DEF_DISP_EN 1
+#else
+#define SETTINGS_DEF_DISP_EN 0
+#endif
+#if CONFIG_PTP_DISPLAY_SSD1306
+#define SETTINGS_DEF_DISP_CTRL 1
+#elif CONFIG_PTP_DISPLAY_SSD1315
+#define SETTINGS_DEF_DISP_CTRL 2
+#else
+#define SETTINGS_DEF_DISP_CTRL 0
+#endif
+#ifdef CONFIG_PTP_DISPLAY_CYCLE_S
+#define SETTINGS_DEF_DISP_CYCLE CONFIG_PTP_DISPLAY_CYCLE_S
+#else
+#define SETTINGS_DEF_DISP_CYCLE 5
+#endif
+
+#define SETTINGS_NET_GUARD_S 300 /* reach the unit within 5 min after a network change */
+
+/* Active values of this boot. Integer types (bool, int, enum, gpio) in
+ * g_cfg_i, string types in g_cfg_s (never NULL). */
+extern volatile int32_t g_cfg_i[CFG_COUNT];
+extern const char *volatile g_cfg_s[CFG_COUNT];
+#define CFG_I(id) (g_cfg_i[CFG_##id])
+#define CFG_S(id) ((const char *)g_cfg_s[CFG_##id])
+
+/* NVS init + load. Call first thing in app_main. */
+void settings_init(void);
+
+/* Factory reset if the button is held during boot (blocks up to ~5 s while
+ * the button is pressed, returns at once otherwise). Call after
+ * settings_init(), before the button pin is used for anything else. */
+void settings_boot_button_check(void);
+
+/* Arms the network rollback timer if the last change touched the network.
+ * Call once networking is up. */
+void settings_net_guard_start(void);
+/* Someone reached the unit: keep the new network settings. Cheap, call from
+ * every HTTP handler. */
+void settings_net_confirm(void);
+bool settings_net_guard_active(void);
+
+/* Called for live settings (no SF_REBOOT) after they changed. */
+typedef void (*settings_live_cb_t)(cfg_id_t id);
+void settings_set_live_callback(settings_live_cb_t cb);
+
+/* ── String API (web, CLI) ───────────────────────────────────────────── */
+int settings_count(void);
+const char *settings_key(int idx);
+int settings_find(const char *key); /* -1 if unknown */
+
+/* Stored value as text (secrets: "" / "(set)"). */
+void settings_get(int idx, char *out, size_t n);
+
+/* Validate a set of changes against each other and the stored values, then
+ * write them all, or none. keys/values are parallel arrays of text values
+ * (bool: true/false/1/0, enum: option name, gpio: number or "none").
+ * Returns ESP_OK, or ESP_ERR_INVALID_ARG with a message in err. */
+esp_err_t settings_set_batch(const char *const *keys, const char *const *values, int n,
+                             char *err, size_t errlen);
+esp_err_t settings_reset(const char *key); /* NULL: all (factory reset, not the network guard) */
+bool settings_reboot_required(void);
+
+/* JSON: {"settings":[{key,group,type,label,help,value,default,options,
+ * min,max,gpios,reboot,pending}],"reboot_required":..,"net_guard":..} */
+size_t settings_schema_json(char *out, size_t n);
+/* JSON object {"key":value,...} of everything that differs from the default
+ * (secrets left out): the export format, accepted by settings_set_batch via
+ * settings_parse_flat_json. */
+size_t settings_export_json(char *out, size_t n);
+
+/* Minimal flat JSON object parser ({"k":"v","n":1,"b":true}). Values are
+ * returned as text. Modifies buf in place; returns the pair count or -1. */
+int settings_parse_flat_json(char *buf, const char **keys, const char **vals, int max);
+
+/* HTTP Basic credential check: b64 = the Base64 part of "Authorization:
+ * Basic ...". The credential in force is the stored auth.password, else the
+ * build-time one from password.txt. */
+bool settings_auth_check(const char *b64);
+bool settings_auth_configured(void); /* false: no credential at all */
+
+/* GPIOs offered for the pin settings (header pins of the board, minus what
+ * the firmware reserves). */
+bool settings_gpio_allowed(int gpio);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* SETTINGS_H */
