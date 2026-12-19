@@ -18,12 +18,22 @@ idf.py -p /dev/cu.usbmodem5C940406941 flash monitor
 - After changing `sdkconfig.defaults`, delete `sdkconfig` (and ideally `build/`)
   so the new defaults are applied.
 
-## OTA password
+## Admin password
 
-Network OTA (`/api/ota`, `/ota` page) uses HTTP Basic Auth with the credential
-from `password.txt` in this directory (gitignored): one line, either the
-password (user `admin`) or `user:password`. Without the file the build warns
-and OTA is disabled, so don't OTA-flash such a build unless you have USB.
+Settings, OTA (`/api/ota`, `/ota` page), reboot and SSH use one admin
+credential. The factory default comes from `password.txt` in this directory
+(gitignored): one line, either the password (user `admin`) or `user:password`.
+It can be changed at runtime (`auth.password`); without any credential the
+only accepted change is setting one.
+
+## OTA and rollback
+
+A new firmware confirms itself once it is healthy (Ethernet link, IPv4
+address, web server, timing core) and otherwise rolls back to the previous one
+after 300 s (`/api/ota/info` -> `image_state`, `sys` on the CLI). The automatic
+fallback after a crash during the first boot needs a bootloader built with
+`CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE` (in `sdkconfig`): OTA never updates the
+bootloader, so flash it once over USB (`idf.py -p <port> flash`).
 
 ## Configuration
 
@@ -99,15 +109,15 @@ PHY address 1, 50 MHz RMII clock in on GPIO50.
 - Web page: satellites (`/api/sats`), PTP/NTP clients (`/api/clients`),
   5-minute offset graph (`/api/offsets`), Operations card (lock history,
   PTP traffic, NTP, GNSS DOP). FreeRTOS task/health diagnostics were removed.
-- ITU-T G.8275.2 master port (`main/g8275_2.h`, `CONFIG_PTP_G8275_2_ENABLE`,
-  domain `CONFIG_PTP_G8275_2_DOMAIN`, default 44): PTP over UDP/IPv4 with
+- ITU-T G.8275.2 master port (`main/g8275_2.h`, settings `ptp.g8275_2`,
+  `ptp.g8275_2_domain`, default 44): PTP over UDP/IPv4 with
   unicast negotiation, alongside the Layer-2 port. Clients point at the
   device's IP; up to 8 clients, Sync/Delay up to 16/s, Announce up to 8/s,
   grants up to 300 s. Hardware timestamps via a raw L2TAP TX socket and a
   link-time wrap of `esp_vfs_l2tap_eth_filter_frame` (RX).
-- ITU-T G.8275.1 master (`main/g8275_1.h`, `CONFIG_PTP_G8275_1_ENABLE`, domain
-  `CONFIG_PTP_G8275_1_DOMAIN`, default 24): Layer-2 multicast to
-  01-80-C2-00-00-0E (or 01-1B-19-00-00-00, Kconfig), Sync 16/s, Announce 8/s,
+- ITU-T G.8275.1 master (`main/g8275_1.h`, settings `ptp.g8275_1`,
+  `ptp.g8275_1_domain`, default 24): Layer-2 multicast to 01-80-C2-00-00-0E
+  (or 01-1B-19-00-00-00, `ptp.g8275_1_mac`), Sync 16/s, Announce 8/s,
   E2E, two-step, master-only. Runs next to the domain-0 default-profile port on
   the same interface. Meant for a directly attached G.8275.1 boundary clock,
   e.g. MikroTik CRS: `/system ptp add name=ptp1 profile=g8275.1` and
@@ -123,5 +133,24 @@ PHY address 1, 50 MHz RMII clock in on GPIO50.
     static_configs:
       - targets: ['<device-ip>:80']
   ```
+- Command line on the serial console (no login) and over SSH (port 22,
+  admin password and/or public keys, `ssh.*`, wolfSSH 1.6 with ML-KEM key
+  exchange): `help` lists everything. `log follow [info]` streams the log;
+  the same live log is on the `/log` page.
+- HTTPS on port 443 (`web.https`: on / only / off) with a self-signed ECDSA
+  certificate made on the unit once GNSS time is valid; its fingerprint is
+  in `sys` and `/api/status`.
+- GNSS integrity (`gnss.integrity`): u-blox antenna status, jamming and
+  spoofing monitoring; the clock holds over instead of following the receiver
+  on spoofing, an implausible position or a PPS time step while locked.
+- Temperature-compensated holdover (`holdover.temp_comp`, `holdover` on the
+  CLI): drift per degC learned while locked, kept across reboots.
+- Calibration (`cal.*`): antenna cable delay, PPS input delay, PTP PHY
+  transmit/receive latency. PPS output from the PTP clock on any free header
+  pin (`pin.pps_out`, off by default; `pps_out.freq` 1pps..16384 Hz).
+- Cross-check (`ptp.xcheck`): a passive unit measures the active grandmaster
+  on the default domain (`ptp` on the CLI, status page, metrics).
+- IPv6 (`net.ipv6`: SLAAC, static, off) for web, SSH and NTP; mDNS
+  `<hostname>.local` (`net.mdns`).
 - The page source is `main/index.html`; after editing it run
   `python3 tools/gen_status_page.py` to regenerate `main/status_page.h`.
