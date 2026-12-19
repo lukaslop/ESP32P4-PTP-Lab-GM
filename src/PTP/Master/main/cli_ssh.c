@@ -72,7 +72,7 @@ static const char k_b64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxy
 static void b64_nopad(const uint8_t *in, size_t len, char *out, size_t n)
 {
     size_t o = 0;
-    for (size_t i = 0; i < len && o + 5 < n; i += 3)
+    for (size_t i = 0; i < len && o + 4 < n; i += 3) /* up to 4 chars + NUL */
     {
         uint32_t v = in[i] << 16 | (i + 1 < len ? in[i + 1] << 8 : 0) | (i + 2 < len ? in[i + 2] : 0);
         out[o++] = k_b64[(v >> 18) & 63];
@@ -586,6 +586,24 @@ static void set_rcvtimeo(int fd, int sec)
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 }
 
+/* Send exit status + channel close, then give the client up to ~2 s to close
+ * the connection itself, so it sees a clean end instead of "connection
+ * closed by remote host". */
+static void session_finish(ssh_sess_t *s, int status)
+{
+    wolfSSH_stream_exit(s->ssh, status);
+    struct timeval tv = {.tv_sec = 0, .tv_usec = 200000};
+    setsockopt(s->fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    for (int i = 0; i < 10; i++)
+    {
+        int r = wolfSSH_worker(s->ssh, NULL);
+        int e = wolfSSH_get_error(s->ssh);
+        if (r == WS_SOCKET_ERROR_E || e == WS_SOCKET_ERROR_E || e == WS_EOF || e == WS_CHANNEL_CLOSED ||
+            r == WS_EOF)
+            break;
+    }
+}
+
 static void session_task(void *arg)
 {
     ssh_sess_t *s = arg;
@@ -617,13 +635,13 @@ static void session_task(void *arg)
         char line[SSH_LINE_MAX];
         snprintf(line, sizeof(line), "%s", cmd ? cmd : "");
         cli_exec(&s->cli, line);
-        wolfSSH_stream_exit(s->ssh, 0);
+        session_finish(s, 0);
         goto out;
     }
     if (type != WOLFSSH_SESSION_SHELL && type != WOLFSSH_SESSION_TERMINAL)
     {
         cli_puts(&s->cli, "only shell and exec sessions are supported\n");
-        wolfSSH_stream_exit(s->ssh, 1);
+        session_finish(s, 1);
         goto out;
     }
 
@@ -655,7 +673,7 @@ static void session_task(void *arg)
         }
         break; /* EOF, closed channel, socket error */
     }
-    wolfSSH_stream_exit(s->ssh, 0);
+    session_finish(s, 0);
 
 out:
     if (s->ssh)
