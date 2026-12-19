@@ -206,6 +206,7 @@
   footer { margin-top:32px; padding-top:16px; border-top:1px solid var(--line-soft);
            text-align:center; font-family:var(--mono); font-size:10.5px;
            color:var(--text-mute); letter-spacing:1px; }
+  .value a, .value a:visited { color:inherit; text-decoration:underline; text-underline-offset:2px; }
   footer a { color:var(--accent); text-decoration:none; border-bottom:1px dashed transparent;
              transition:border-color 0.2s ease; }
   footer a:hover { border-bottom-color:var(--accent); }
@@ -599,7 +600,7 @@ function renderGnssModule(m, g) {
     if (m.position.ecef) t += " \u00B7 " + m.position.ecef.map(v => v.toFixed(2)).join(", ") + " m";
     if (m.survey && m.position.mode === "survey")
       t += " \u00B7 " + (m.survey.dur_s != null ? m.survey.dur_s + "/" + m.survey.min_dur_s + " s" : m.survey.obs + " obs") +
-           ", \u00B1" + m.survey.mean_acc_m.toFixed(2) + " m";
+           ", \u00B1" + m.survey.mean_acc_m.toFixed(2) + " m 3D (target " + (m.survey.target_acc_m != null ? m.survey.target_acc_m.toFixed(2) + " m" : "?") + ")";
     setText("v_gnss_pos", t);
   }
   if (!g) return;
@@ -930,7 +931,8 @@ function render(d) {
       const url = "https://www.openstreetmap.org/?mlat=" + gp.lat.toFixed(6) + "&mlon=" + gp.lon.toFixed(6) + "#map=17/" +
                   gp.lat.toFixed(6) + "/" + gp.lon.toFixed(6);
       ll.innerHTML = '<a href="' + url + '" target="_blank" rel="noopener">' + lat + " " + lon + "</a> \u00B7 " +
-                     gp.alt_m.toFixed(1) + " m" + (gp.hacc_m >= 0 ? " \u00B7 \u00B1" + gp.hacc_m.toFixed(2) + " m" : "") +
+                     gp.alt_m.toFixed(1) + " m" + (gp.hacc_m >= 0 ? " \u00B7 \u00B1" + gp.hacc_m.toFixed(2) + " m horiz., \u00B1" +
+                     gp.vacc_m.toFixed(2) + " m vert." : "") +
                      (gp.age_s > 5 ? " \u00B7 " + gp.age_s + " s old" : "");
     } else ll.textContent = "no fix yet";
   }

@@ -418,9 +418,16 @@ static int level_from_name(const char *n)
     return -1;
 }
 
+/* Global log level; OTA progress always stays visible (info). */
+static void log_level_all(esp_log_level_t l)
+{
+    esp_log_level_set("*", l);
+    esp_log_level_set("OTA", l > ESP_LOG_INFO ? l : ESP_LOG_INFO);
+}
+
 void cli_apply_log_level(void)
 {
-    esp_log_level_set("*", (esp_log_level_t)CFG_I(LOG_LEVEL));
+    log_level_all((esp_log_level_t)CFG_I(LOG_LEVEL));
 }
 
 /* ── Log ring buffer ────────────────────────────────────────────────────── *
@@ -522,7 +529,7 @@ bool cli_log_set_level(int level)
     if (level > CONFIG_LOG_MAXIMUM_LEVEL)
         return false;
     s_tmp_level = level;
-    esp_log_level_set("*", (esp_log_level_t)level);
+    log_level_all((esp_log_level_t)level);
     return true;
 }
 
@@ -572,7 +579,7 @@ static int cmd_log(cli_session_t *s, int argc, char **argv)
                 cli_printf(s, "levels: none, error, warn, info\n");
                 return 1;
             }
-            esp_log_level_set("*", (esp_log_level_t)lvl);
+            log_level_all((esp_log_level_t)lvl);
         }
         cli_printf(s, "following the log at level %s, any key ends\n",
                    k_levels[lvl >= 0 ? lvl : CFG_I(LOG_LEVEL)]);

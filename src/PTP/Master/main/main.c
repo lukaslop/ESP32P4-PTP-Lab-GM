@@ -2453,16 +2453,17 @@ static bool parse_rmc(const char *line)
 /* Receiver position (GGA or NAV-PVT), for the web page / CLI */
 static portMUX_TYPE g_pos_lock = portMUX_INITIALIZER_UNLOCKED;
 static double g_pos_lat, g_pos_lon, g_pos_alt_m; /* degrees, metres above MSL */
-static float g_pos_hacc_m = -1;                  /* -1 unknown */
+static float g_pos_hacc_m = -1, g_pos_vacc_m = -1; /* 1 sigma, -1 unknown */
 static int64_t g_pos_ms;                         /* esp_timer ms, 0 = never */
 
-static void gnss_position_set(double lat, double lon, double alt_m, float hacc_m)
+static void gnss_position_set(double lat, double lon, double alt_m, float hacc_m, float vacc_m)
 {
     portENTER_CRITICAL(&g_pos_lock);
     g_pos_lat = lat;
     g_pos_lon = lon;
     g_pos_alt_m = alt_m;
     g_pos_hacc_m = hacc_m;
+    g_pos_vacc_m = vacc_m;
     g_pos_ms = esp_timer_get_time() / 1000;
     portEXIT_CRITICAL(&g_pos_lock);
 }
@@ -2523,7 +2524,7 @@ static bool parse_gga(const char *line)
 
     double lat, lon;
     if (fix_quality > 0 && nf >= 10 && nmea_coord(f[2], f[3], &lat) && nmea_coord(f[4], f[5], &lon))
-        gnss_position_set(lat, lon, atof(f[9]), -1); /* NMEA GGA has no accuracy estimate */
+        gnss_position_set(lat, lon, atof(f[9]), -1, -1); /* NMEA GGA has no accuracy estimate */
 
     return true;
 }
@@ -2716,7 +2717,7 @@ static void ubx_nav_handler(uint8_t id, const uint8_t *p, uint16_t len)
         uint8_t valid = p[11], fix = p[20], flags = p[21], nsv = p[23];
         if ((flags & 0x01) && fix >= 2 && fix <= 4) /* position for the web page */
             gnss_position_set((int32_t)ubx_u32(p + 28) * 1e-7, (int32_t)ubx_u32(p + 24) * 1e-7,
-                              (int32_t)ubx_u32(p + 36) / 1000.0, ubx_u32(p + 40) / 1000.0f);
+                              (int32_t)ubx_u32(p + 36) / 1000.0, ubx_u32(p + 40) / 1000.0f, ubx_u32(p + 44) / 1000.0f);
         if ((flags & 0x01) && fix >= 2 && fix <= 4) /* position vs the known one (integrity) */
             gnss_integrity_position((int32_t)ubx_u32(p + 28) * 1e-7, (int32_t)ubx_u32(p + 24) * 1e-7,
                                     (int32_t)ubx_u32(p + 32) / 1000.0, ubx_u32(p + 40) / 1000.0);
@@ -5040,9 +5041,13 @@ static void heap_monitor_task(void *arg)
         if (++sample_count >= 5)
         {
             sample_count = 0;
-            ESP_LOGI("HEAP", "===== Detailed heap dump (5-min interval) =====");
-            heap_caps_print_heap_info(MALLOC_CAP_INTERNAL);
-            ESP_LOGI("HEAP", "==============================================");
+            /* heap_caps_print_heap_info() prints straight to the console,
+             * past the log level: only with log.level debug. */
+            if (esp_log_level_get("HEAP") >= ESP_LOG_DEBUG)
+            {
+                ESP_LOGD("HEAP", "===== Detailed heap dump (5-min interval) =====");
+                heap_caps_print_heap_info(MALLOC_CAP_INTERNAL);
+            }
         }
 
         vTaskDelay(pdMS_TO_TICKS(HEAP_MON_INTERVAL_MS));

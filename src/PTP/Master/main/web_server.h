@@ -716,8 +716,8 @@ static esp_err_t status_handler(httpd_req_t *req)
             lg290p_survey_t sv;
             lg290p_get_survey(&sv);
             off = web_append(buf, BUF_SZ, off,
-                ",\"survey\":{\"valid\":%d,\"obs\":%" PRIu32 ",\"min_obs\":%" PRIu32 ",\"mean_acc_m\":%.3f,\"age_ms\":%lld}",
-                sv.valid, sv.obs, sv.cfg_dur, sv.mean_acc_m, (long long)sv.age_ms);
+                ",\"survey\":{\"valid\":%d,\"obs\":%" PRIu32 ",\"min_obs\":%" PRIu32 ",\"mean_acc_m\":%.3f,\"target_acc_m\":%.2f,\"age_ms\":%lld}",
+                sv.valid, sv.obs, sv.cfg_dur, sv.mean_acc_m, CFG_I(GNSS_SVIN_ACC) / 100.0, (long long)sv.age_ms);
         }
         else if (gnss_module() == GNSS_MOD_ZEDF9P)
         {
@@ -728,11 +728,11 @@ static esp_err_t status_handler(httpd_req_t *req)
             ubx_tp_diag(&tp_rx, &tp_tow, &tp_flags);
             off = web_append(buf, BUF_SZ, off,
                 ",\"survey\":{\"valid\":%d,\"obs\":%" PRIu32
-                ",\"dur_s\":%" PRIu32 ",\"min_dur_s\":%" PRIu32 ",\"mean_acc_m\":%.3f,\"age_ms\":%lld},"
+                ",\"dur_s\":%" PRIu32 ",\"min_dur_s\":%" PRIu32 ",\"mean_acc_m\":%.3f,\"target_acc_m\":%.2f,\"age_ms\":%lld},"
                 "\"qerr\":{\"applied\":\"%s\",\"last_ps\":%ld,\"matched\":%" PRIu32 ",\"missed\":%" PRIu32
                 ",\"noise_ns\":{\"none\":%.1f,\"plus\":%.1f,\"minus\":%.1f},"
                 "\"tp_rx\":%" PRIu32 ",\"tp_last_tow\":%" PRIu32 ",\"tp_last_flags\":%u,\"want_tow\":%" PRIu32 ",\"tp_raw_qerr_ps\":%ld}",
-                sv.valid, sv.obs, sv.dur_s, sv.min_dur_s, sv.mean_acc_m, (long long)sv.age_ms,
+                sv.valid, sv.obs, sv.dur_s, sv.min_dur_s, sv.mean_acc_m, CFG_I(GNSS_SVIN_ACC) / 100.0, (long long)sv.age_ms,
                 g_qerr_sign > 0 ? "plus" : (g_qerr_sign < 0 ? "minus" : "none"), (long)g_qerr_last_ps,
                 g_qerr_matched, g_qerr_missed,
                 isnan(g_qerr_rms[0]) ? -1.0 : g_qerr_rms[0], isnan(g_qerr_rms[1]) ? -1.0 : g_qerr_rms[1],
@@ -818,7 +818,7 @@ static esp_err_t status_handler(httpd_req_t *req)
     {
         portENTER_CRITICAL(&g_pos_lock);
         double lat = g_pos_lat, lon = g_pos_lon, alt = g_pos_alt_m;
-        float hacc = g_pos_hacc_m;
+        float hacc = g_pos_hacc_m, vacc = g_pos_vacc_m;
         int64_t pms = g_pos_ms;
         portEXIT_CRITICAL(&g_pos_lock);
         off = web_append(buf, BUF_SZ, off,
@@ -827,8 +827,8 @@ static esp_err_t status_handler(httpd_req_t *req)
             g_gnss_vdop_x100 / 100.0);
         if (pms)
             off = web_append(buf, BUF_SZ, off,
-                "{\"lat\":%.7f,\"lon\":%.7f,\"alt_m\":%.2f,\"hacc_m\":%.2f,\"age_s\":%lld}",
-                lat, lon, alt, (double)hacc, (long long)((esp_timer_get_time() / 1000 - pms) / 1000));
+                "{\"lat\":%.7f,\"lon\":%.7f,\"alt_m\":%.2f,\"hacc_m\":%.2f,\"vacc_m\":%.2f,\"age_s\":%lld}",
+                lat, lon, alt, (double)hacc, (double)vacc, (long long)((esp_timer_get_time() / 1000 - pms) / 1000));
         else
             off = web_append(buf, BUF_SZ, off, "null");
         off = web_append(buf, BUF_SZ, off, "}}");

@@ -336,12 +336,16 @@ static esp_err_t ota_upload_handler(httpd_req_t *req)
         }
         received_total += got;
 
-        /* Progress log every ~64 KB */
-        if ((received_total & 0xFFFF) < OTA_RECV_BUF_SIZE)
+        /* Progress every 10 %. The "OTA" tag is always logged at info
+         * level, whatever log.level says (cli.c log_level_all). */
+        int pct = (int)(100LL * received_total / content_len);
+        static int s_last_pct;
+        if (received_total == got)
+            s_last_pct = 0;
+        if (pct / 10 > s_last_pct / 10)
         {
-            ESP_LOGI(OTA_TAG, "OTA progress: %d / %d bytes (%d%%)",
-                     received_total, content_len,
-                     (int)(100LL * received_total / content_len));
+            s_last_pct = pct;
+            ESP_LOGI(OTA_TAG, "OTA %3d%%  %d / %d KB", pct, received_total / 1024, content_len / 1024);
         }
     }
 

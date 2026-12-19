@@ -114,12 +114,12 @@ static int cmd_gnss(cli_session_t *s, int argc, char **argv)
     {
         portENTER_CRITICAL(&g_pos_lock);
         double lat = g_pos_lat, lon = g_pos_lon, alt = g_pos_alt_m;
-        float hacc = g_pos_hacc_m;
+        float hacc = g_pos_hacc_m, vacc = g_pos_vacc_m;
         portEXIT_CRITICAL(&g_pos_lock);
         cli_printf(s, "position   %.7f %c, %.7f %c, %.1f m above sea level", fabs(lat), lat < 0 ? 'S' : 'N', fabs(lon),
                    lon < 0 ? 'W' : 'E', alt);
         if (hacc >= 0)
-            cli_printf(s, ", +-%.2f m", hacc);
+            cli_printf(s, ", +-%.2f m horizontal, +-%.2f m vertical (1 sigma, this fix)", hacc, vacc);
         cli_printf(s, "\n");
     }
     gnss_integrity_t gi;
