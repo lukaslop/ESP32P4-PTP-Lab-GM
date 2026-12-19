@@ -13,7 +13,14 @@ static const char* TAG = "u8g2_hal";
 static const unsigned int I2C_TIMEOUT_MS = 1000;
 
 static spi_device_handle_t handle_spi;   // SPI handle.
-static i2c_cmd_handle_t handle_i2c;      // I2C handle.
+/* I2C (driver/i2c_master.h): u8g2 hands over one transfer as START, several
+ * SEND chunks and END. The chunks are collected and sent as one write. */
+static i2c_master_bus_handle_t i2c_bus;
+static i2c_master_dev_handle_t i2c_dev;
+static uint8_t i2c_dev_addr;             // 7-bit address i2c_dev was added with
+static uint8_t i2c_buf[256];
+static size_t i2c_len;
+static bool i2c_overflow;
 static u8g2_esp32_hal_t u8g2_esp32_hal;  // HAL state data.
 
 #define HOST SPI2_HOST
@@ -131,69 +138,71 @@ uint8_t u8g2_esp32_i2c_byte_cb(u8x8_t* u8x8,
         break;
       }
 
-      i2c_config_t conf = {0};
-      conf.mode = I2C_MODE_MASTER;
-      ESP_LOGI(TAG, "sda_io_num %d", u8g2_esp32_hal.bus.i2c.sda);
-      conf.sda_io_num = u8g2_esp32_hal.bus.i2c.sda;
-      conf.sda_pullup_en = GPIO_PULLUP_ENABLE;
-      ESP_LOGI(TAG, "scl_io_num %d", u8g2_esp32_hal.bus.i2c.scl);
-      conf.scl_io_num = u8g2_esp32_hal.bus.i2c.scl;
-      conf.scl_pullup_en = GPIO_PULLUP_ENABLE;
-      ESP_LOGI(TAG, "clk_speed %d", I2C_MASTER_FREQ_HZ);
-      conf.master.clk_speed = I2C_MASTER_FREQ_HZ;
-      ESP_LOGI(TAG, "i2c_param_config %d", conf.mode);
-      ESP_ERROR_CHECK(i2c_param_config(I2C_MASTER_NUM, &conf));
-      ESP_LOGI(TAG, "i2c_driver_install %d", I2C_MASTER_NUM);
-      ESP_ERROR_CHECK(i2c_driver_install(I2C_MASTER_NUM, conf.mode,
-                                         I2C_MASTER_RX_BUF_DISABLE,
-                                         I2C_MASTER_TX_BUF_DISABLE, 0));
+      if (i2c_bus) {
+        break;  // already set up
+      }
+      i2c_master_bus_config_t bus_cfg = {
+          .i2c_port = I2C_MASTER_NUM,
+          .sda_io_num = u8g2_esp32_hal.bus.i2c.sda,
+          .scl_io_num = u8g2_esp32_hal.bus.i2c.scl,
+          .clk_source = I2C_CLK_SRC_DEFAULT,
+          .glitch_ignore_cnt = 7,
+          .flags.enable_internal_pullup = true,
+      };
+      ESP_LOGI(TAG, "I2C bus on SDA %d / SCL %d, %d Hz", bus_cfg.sda_io_num,
+               bus_cfg.scl_io_num, I2C_MASTER_FREQ_HZ);
+      ESP_ERROR_CHECK(i2c_new_master_bus(&bus_cfg, &i2c_bus));
       break;
     }
 
     case U8X8_MSG_BYTE_SEND: {
       uint8_t* data_ptr = (uint8_t*)arg_ptr;
       ESP_LOG_BUFFER_HEXDUMP(TAG, data_ptr, arg_int, ESP_LOG_VERBOSE);
-
-      while (arg_int > 0) {
-        ESP_ERROR_CHECK(
-            i2c_master_write_byte(handle_i2c, *data_ptr, ACK_CHECK_EN));
-        data_ptr++;
-        arg_int--;
+      if (i2c_len + arg_int > sizeof(i2c_buf)) {
+        i2c_overflow = true;  // u8g2 sends at most a page row per transfer
+        break;
       }
+      memcpy(i2c_buf + i2c_len, data_ptr, arg_int);
+      i2c_len += arg_int;
       break;
     }
 
     case U8X8_MSG_BYTE_START_TRANSFER: {
-      uint8_t i2c_address = u8x8_GetI2CAddress(u8x8);
-      handle_i2c = i2c_cmd_link_create();
-      ESP_LOGD(TAG, "Start I2C transfer to %02X.", i2c_address >> 1);
-      ESP_ERROR_CHECK(i2c_master_start(handle_i2c));
-      ESP_ERROR_CHECK(i2c_master_write_byte(
-          handle_i2c, i2c_address | I2C_MASTER_WRITE, ACK_CHECK_EN));
+      /* u8g2 keeps the 8-bit address (7-bit << 1) */
+      uint8_t addr7 = u8x8_GetI2CAddress(u8x8) >> 1;
+      if (i2c_bus && (!i2c_dev || addr7 != i2c_dev_addr)) {
+        if (i2c_dev) {
+          i2c_master_bus_rm_device(i2c_dev);
+          i2c_dev = NULL;
+        }
+        i2c_device_config_t dev_cfg = {
+            .dev_addr_length = I2C_ADDR_BIT_LEN_7,
+            .device_address = addr7,
+            .scl_speed_hz = I2C_MASTER_FREQ_HZ,
+        };
+        ESP_ERROR_CHECK(i2c_master_bus_add_device(i2c_bus, &dev_cfg, &i2c_dev));
+        i2c_dev_addr = addr7;
+      }
+      ESP_LOGD(TAG, "Start I2C transfer to %02X.", addr7);
+      i2c_len = 0;
+      i2c_overflow = false;
       break;
     }
 
     case U8X8_MSG_BYTE_END_TRANSFER: {
-      ESP_LOGD(TAG, "End I2C transfer.");
-
-      esp_err_t err;
-
-      err = i2c_master_stop(handle_i2c);
-      if (err != ESP_OK) {
-        ESP_LOGE(TAG, "i2c_master_stop failed: %s", esp_err_to_name(err));
-        i2c_cmd_link_delete(handle_i2c);
-        return 0;
+      ESP_LOGD(TAG, "End I2C transfer (%u bytes).", (unsigned)i2c_len);
+      if (!i2c_dev || i2c_len == 0) {
+        break;
       }
-
-      err = i2c_master_cmd_begin(I2C_MASTER_NUM, handle_i2c,
-                                 pdMS_TO_TICKS(I2C_TIMEOUT_MS));
-      if (err != ESP_OK) {
-        ESP_LOGE(TAG, "i2c_master_cmd_begin failed: %s", esp_err_to_name(err));
-        i2c_cmd_link_delete(handle_i2c);
-        return 0;
+      if (i2c_overflow) {
+        ESP_LOGE(TAG, "I2C transfer longer than %u bytes dropped",
+                 (unsigned)sizeof(i2c_buf));
+        break;
       }
-
-      i2c_cmd_link_delete(handle_i2c);
+      esp_err_t err = i2c_master_transmit(i2c_dev, i2c_buf, i2c_len, I2C_TIMEOUT_MS);
+      if (err != ESP_OK) {
+        ESP_LOGE(TAG, "i2c_master_transmit failed: %s", esp_err_to_name(err));
+      }
       break;
     }
   }

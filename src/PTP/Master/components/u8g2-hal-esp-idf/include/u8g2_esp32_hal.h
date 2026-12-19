@@ -12,7 +12,7 @@
 #include "u8g2.h"
 
 #include "driver/gpio.h"
-#include "driver/i2c.h"
+#include "driver/i2c_master.h" /* new I2C driver (the legacy driver/i2c.h is deprecated) */
 #include "driver/spi_master.h"
 
 #define U8G2_ESP32_HAL_UNDEFINED GPIO_NUM_NC
@@ -23,11 +23,7 @@
 #define I2C_MASTER_NUM I2C_NUM_0     //  I2C port number for master dev
 #endif
 
-#define I2C_MASTER_TX_BUF_DISABLE 0  //  I2C master do not need buffer
-#define I2C_MASTER_RX_BUF_DISABLE 0  //  I2C master do not need buffer
 #define I2C_MASTER_FREQ_HZ 50000     //  I2C master clock frequency
-#define ACK_CHECK_EN 0x1             //  I2C master will check ack from slave
-#define ACK_CHECK_DIS 0x0  //  I2C master will not check ack from slave
 
 /** @public
  * HAL configuration structure.
