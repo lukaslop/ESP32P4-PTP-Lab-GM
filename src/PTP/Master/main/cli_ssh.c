@@ -47,7 +47,7 @@ static WOLFSSH_CTX *s_ctx;
 static char s_fingerprint[64] = "-";
 static atomic_int s_sessions;
 static volatile int s_last_stack_free = -1; /* stack headroom of the last finished session, bytes */
-static char s_peers[SSH_MAX_SESSIONS][20];
+static char s_peers[SSH_MAX_SESSIONS][48];
 static portMUX_TYPE s_peer_lock = portMUX_INITIALIZER_UNLOCKED;
 
 typedef struct
@@ -56,9 +56,9 @@ typedef struct
     int slot;
     WOLFSSH *ssh;
     cli_session_t cli;
-    char peer[20];
+    char peer[48];
     int auth_fails;
-    char origin[32];
+    char origin[56];
     /* line editor */
     char line[SSH_LINE_MAX];
     int len;
@@ -802,10 +802,10 @@ out:
 
 static void listen_task(void *arg)
 {
-    int lfd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    int lfd = socket(AF_INET6, SOCK_STREAM, IPPROTO_TCP); /* dual-stack */
     int one = 1;
     setsockopt(lfd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
-    struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = htons(SSH_PORT), .sin_addr.s_addr = htonl(INADDR_ANY)};
+    struct sockaddr_in6 a = {.sin6_family = AF_INET6, .sin6_port = htons(SSH_PORT), .sin6_addr = IN6ADDR_ANY_INIT};
     if (lfd < 0 || bind(lfd, (struct sockaddr *)&a, sizeof(a)) != 0 || listen(lfd, 2) != 0)
     {
         ESP_LOGE(TAG, "cannot listen on port %d (errno %d)", SSH_PORT, errno);
@@ -817,7 +817,7 @@ static void listen_task(void *arg)
     ESP_LOGI(TAG, "SSH CLI on port %d, host key %s", SSH_PORT, s_fingerprint);
     for (;;)
     {
-        struct sockaddr_in peer;
+        struct sockaddr_storage peer;
         socklen_t pl = sizeof(peer);
         int fd = accept(lfd, (struct sockaddr *)&peer, &pl);
         if (fd < 0)
@@ -825,8 +825,18 @@ static void listen_task(void *arg)
             vTaskDelay(pdMS_TO_TICKS(100));
             continue;
         }
-        char ip[20];
-        inet_ntoa_r(peer.sin_addr, ip, sizeof(ip));
+        char ip[48] = "?";
+        if (peer.ss_family == AF_INET)
+            inet_ntop(AF_INET, &((struct sockaddr_in *)&peer)->sin_addr, ip, sizeof(ip));
+        else
+        {
+            const uint8_t *a6 = ((struct sockaddr_in6 *)&peer)->sin6_addr.s6_addr;
+            static const uint8_t mapped[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff};
+            if (!memcmp(a6, mapped, 12))
+                inet_ntop(AF_INET, a6 + 12, ip, sizeof(ip));
+            else
+                inet_ntop(AF_INET6, a6, ip, sizeof(ip));
+        }
         if (atomic_load(&s_sessions) >= SSH_MAX_SESSIONS)
         {
             ESP_LOGW(TAG, "%s: refused, %d sessions already open", ip, SSH_MAX_SESSIONS);
@@ -956,7 +966,7 @@ int cmd_ssh(cli_session_t *s, int argc, char **argv)
                CFG_I(SSH_PWAUTH) ? " or password" : " only", s_nkeys);
     cli_printf(s, "wolfSSH    %s, stack headroom of the last session: %d of %d bytes\n", LIBWOLFSSH_VERSION_STRING,
                s_last_stack_free, SSH_SESSION_STACK);
-    char peers[SSH_MAX_SESSIONS][20];
+    char peers[SSH_MAX_SESSIONS][48];
     portENTER_CRITICAL(&s_peer_lock);
     memcpy(peers, s_peers, sizeof(peers));
     portEXIT_CRITICAL(&s_peer_lock);

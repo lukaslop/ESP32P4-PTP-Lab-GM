@@ -643,6 +643,15 @@ static esp_err_t status_handler(httpd_req_t *req)
         off = web_append(buf, BUF_SZ, off, "\"tz\":{\"posix\":\"%s\",\"offset_s\":%ld,\"abbr\":\"%s\"},",
                          CFG_S(TIME_TZ), tz_off, tzname[lt.tm_isdst > 0 ? 1 : 0]);
         off = web_append(buf, BUF_SZ, off, "\"reset_reason\":\"%s\",", reset_reason_str(esp_reset_reason()));
+        {
+            char v6[4][48];
+            int n6 = netsvc_ipv6_addrs(g_eth_netif, v6, 4);
+            off = web_append(buf, BUF_SZ, off, "\"ipv6\":[");
+            for (int i = 0; i < n6; i++)
+                off = web_append(buf, BUF_SZ, off, "%s\"%s\"", i ? "," : "", v6[i]);
+            off = web_append(buf, BUF_SZ, off, "],\"mdns\":%s%s%s,", CFG_I(NET_MDNS) ? "\"" : "",
+                             CFG_I(NET_MDNS) ? g_hostname : "null", CFG_I(NET_MDNS) ? ".local\"" : "");
+        }
         off = web_append(buf, BUF_SZ, off, "\"https\":{\"mode\":\"%s\",\"running\":%s,\"certificate\":\"%s\"},",
                          CFG_I(WEB_HTTPS) == 0 ? "on" : (CFG_I(WEB_HTTPS) == 1 ? "off" : "only"),
                          g_https_server ? "true" : "false", https_cert_fingerprint());
@@ -990,10 +999,17 @@ static esp_err_t clients_handler(httpd_req_t *req)
         const ntp_client_t *c = &ntp[i];
         if (c->ip == 0 || now_ms - c->last_seen_ms >= NTP_CLIENT_TIMEOUT_MS)
             continue;
-        const uint8_t *b = (const uint8_t *)&c->ip;
+        char ipt[48];
+        if (c->v6)
+            inet_ntop(AF_INET6, c->a6, ipt, sizeof(ipt));
+        else
+        {
+            const uint8_t *b = (const uint8_t *)&c->ip;
+            snprintf(ipt, sizeof(ipt), "%u.%u.%u.%u", b[0], b[1], b[2], b[3]);
+        }
         off = web_append(buf, BUF_SZ, off,
-            "%s{\"ip\":\"%u.%u.%u.%u\",\"req\":%" PRIu32 ",\"last_s\":%lld}",
-            first ? "" : ",", b[0], b[1], b[2], b[3], c->requests,
+            "%s{\"ip\":\"%s\",\"req\":%" PRIu32 ",\"last_s\":%lld}",
+            first ? "" : ",", ipt, c->requests,
             (long long)((now_ms - c->last_seen_ms) / 1000));
         first = false;
     }

@@ -10,3 +10,6 @@ dependencies:
   # is vendored in components/wolfssh (v1.6.0, newer than the registry)
   wolfssl/wolfssl:
     version: "^5.8.2"
+  # mDNS responder (<hostname>.local, service records), main/netsvc.c
+  espressif/mdns:
+    version: "^1.16.1"

@@ -130,6 +130,7 @@
 #include "cli.h"          /* command line (cli.c, cli_cmds.h, cli_ssh.c) */
 #include "cli_ssh.h"      /* SSH keys for the web settings page */
 #include "holdover_model.h" /* temperature model for holdover */
+#include "netsvc.h"         /* IPv6, mDNS */
 #include "mac_hostname.h" /* deterministic MAC -> hostname (components/mac_hostname) */
 
 /* ═════════════════════════════════════════════════════════════════════════
@@ -6227,6 +6228,11 @@ static void ip_event_handler(void *arg, esp_event_base_t base,
         if (g_got_ip_sem && !g_static_applied)
             xSemaphoreGive(g_got_ip_sem);
     }
+    else if (id == IP_EVENT_GOT_IP6)
+    {
+        ip_event_got_ip6_t *e6 = (ip_event_got_ip6_t *)data;
+        ESP_LOGI("IP", "IPv6 address " IPV6STR, IPV62STR(e6->ip6_info.ip));
+    }
     else if (id == IP_EVENT_ETH_LOST_IP)
     {
         ESP_LOGW("IP", "Lost IP");
@@ -6317,6 +6323,7 @@ static void dhcp_fallback_task(void *arg)
             vTaskDelay(pdMS_TO_TICKS(200));
         /* Link-down gives from before this link-up are stale. */
         xSemaphoreTake(g_link_down_sem, 0);
+        netsvc_ipv6_link_up(g_eth_netif); /* net.ipv6: link-local, SLAAC or static */
 
         if (NET_STATIC_MODE)
         {
@@ -7253,6 +7260,7 @@ void app_main(void)
     }
     else if (g_hostname[0])
         mac_hostname_apply(g_eth_netif, g_hostname);
+    netsvc_mdns_start(g_hostname); /* net.mdns: <hostname>.local + services */
 
     /* Now safe to arm the PPS GPIO interrupt: g_pps_sem and g_eth_hndl exist. */
     pps_init();

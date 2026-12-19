@@ -13,6 +13,16 @@ dependencies:
     - esp32p4
     - esp32s31
     version: 1.1.0
+  espressif/mdns:
+    component_hash: 29c9a54a0ac5bc47ef6bc6fad0e25562e93e4daba858a9742b7a8e3c3077503f
+    dependencies:
+    - name: idf
+      require: private
+      version: '>=5.0'
+    source:
+      registry_url: https://components.espressif.com/
+      type: service
+    version: 1.16.1
   idf:
     source:
       type: idf
@@ -26,8 +36,9 @@ dependencies:
     version: 5.8.2~1
 direct_dependencies:
 - espressif/ip101
+- espressif/mdns
 - idf
 - wolfssl/wolfssl
-manifest_hash: c80f7d9341bf5acc77b2cd04dadf6d1a026976986e76076f520f362fad485139
+manifest_hash: d72619334255d459a3047c5a8877eaff383afd60caff4e6d7263ff47f98ee280
 target: esp32p4
 version: 3.0.0

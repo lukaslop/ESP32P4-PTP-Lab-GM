@@ -193,6 +193,13 @@ static int cmd_net(cli_session_t *s, int argc, char **argv)
         esp_netif_get_ip_info(g_eth_netif, &ii);
     cli_printf(s, "address    " IPSTR " / " IPSTR ", gateway " IPSTR " (%s)\n", IP2STR(&ii.ip), IP2STR(&ii.netmask),
                IP2STR(&ii.gw), g_static_applied ? (NET_STATIC_MODE ? "static" : "static fallback") : "DHCP");
+    char v6[4][48];
+    int n6 = netsvc_ipv6_addrs(g_eth_netif, v6, 4);
+    for (int i = 0; i < n6; i++)
+        cli_printf(s, "%s %s\n", i ? "          " : "ipv6      ", v6[i]);
+    if (!n6)
+        cli_printf(s, "ipv6       %s\n", CFG_I(NET_IPV6) == 2 ? "off (net.ipv6)" : "no address yet");
+    cli_printf(s, "mdns       %s\n", CFG_I(NET_MDNS) && g_hostname[0] ? g_hostname : "off");
     esp_netif_dns_info_t dns = {0};
     if (g_eth_netif && esp_netif_get_dns_info(g_eth_netif, ESP_NETIF_DNS_MAIN, &dns) == ESP_OK &&
         dns.ip.u_addr.ip4.addr)

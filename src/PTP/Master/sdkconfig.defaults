@@ -71,3 +71,6 @@ CONFIG_ESP_WOLFSSL_NO_STACK_SIZE_BUILD_WARNING=y
 CONFIG_ESP_WOLFSSL_ENABLE_MLKEM=y
 # OTA: new firmware must confirm itself (ota_handler.h), else the previous one runs again
 CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
+# IPv6 SLAAC (net.ipv6 auto) and the static IPv6 gateway hook (main/netsvc.c)
+CONFIG_LWIP_IPV6_AUTOCONFIG=y
+CONFIG_LWIP_HOOK_ND6_GET_GW_CUSTOM=y

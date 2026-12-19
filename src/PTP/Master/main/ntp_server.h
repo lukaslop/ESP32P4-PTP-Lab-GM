@@ -32,7 +32,9 @@
 
 typedef struct
 {
-    uint32_t ip;          /* network byte order, 0 = free slot */
+    uint32_t ip;          /* IPv4 network byte order (or a hash for IPv6), 0 = free slot */
+    bool v6;              /* IPv6 client: address in a6 */
+    uint8_t a6[16];
     int64_t last_seen_ms;
     uint32_t requests;
 } ntp_client_t;
@@ -45,14 +47,14 @@ static volatile uint32_t g_ntp_dropped = 0;      /* malformed / non-client packe
 static volatile bool g_ntp_running = false;
 static int64_t g_ntp_holdover_since_ms = 0;      /* esp_timer ms when holdover began */
 
-static void ntp_client_seen(uint32_t ip)
+static void ntp_client_seen(uint32_t ip, bool v6, const uint8_t *a6)
 {
     int64_t now = esp_timer_get_time() / 1000;
     portENTER_CRITICAL(&g_ntp_lock);
     int slot = -1, oldest = 0;
     for (int i = 0; i < NTP_CLIENT_TRACK_MAX; i++)
     {
-        if (g_ntp_clients[i].ip == ip)
+        if (g_ntp_clients[i].ip == ip && g_ntp_clients[i].v6 == v6)
         {
             slot = i;
             break;
@@ -64,6 +66,9 @@ static void ntp_client_seen(uint32_t ip)
     {
         slot = oldest; /* free slots have last_seen_ms 0, so they win */
         g_ntp_clients[slot].ip = ip;
+        g_ntp_clients[slot].v6 = v6;
+        if (v6)
+            memcpy(g_ntp_clients[slot].a6, a6, 16);
         g_ntp_clients[slot].requests = 0;
     }
     g_ntp_clients[slot].last_seen_ms = now;
@@ -99,17 +104,18 @@ static void ntp_put_u32(uint8_t *dst, uint32_t v)
 
 static void ntp_server_task(void *arg)
 {
-    int sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    /* dual-stack: IPv4 clients arrive as ::ffff:a.b.c.d */
+    int sock = socket(AF_INET6, SOCK_DGRAM, IPPROTO_UDP);
     if (sock < 0)
     {
         ESP_LOGE("NTP", "socket() failed: errno %d", errno);
         vTaskDelete(NULL);
         return;
     }
-    struct sockaddr_in addr = {
-        .sin_family = AF_INET,
-        .sin_port = htons(NTP_PORT),
-        .sin_addr.s_addr = htonl(INADDR_ANY),
+    struct sockaddr_in6 addr = {
+        .sin6_family = AF_INET6,
+        .sin6_port = htons(NTP_PORT),
+        .sin6_addr = IN6ADDR_ANY_INIT,
     };
     if (bind(sock, (struct sockaddr *)&addr, sizeof(addr)) < 0)
     {
@@ -124,7 +130,7 @@ static void ntp_server_task(void *arg)
     uint8_t pkt[68]; /* 48-byte header + room for an (ignored) MAC/extension */
     while (1)
     {
-        struct sockaddr_in src;
+        struct sockaddr_storage src;
         socklen_t slen = sizeof(src);
         int n = recvfrom(sock, pkt, sizeof(pkt), 0, (struct sockaddr *)&src, &slen);
         struct timespec rx;
@@ -192,7 +198,22 @@ static void ntp_server_task(void *arg)
             g_ntp_requests++;
             if (!synced)
                 g_ntp_unsync_replies++;
-            ntp_client_seen(src.sin_addr.s_addr);
+            if (src.ss_family == AF_INET)
+                ntp_client_seen(((struct sockaddr_in *)&src)->sin_addr.s_addr, false, NULL);
+            else
+            {
+                const uint8_t *a = ((struct sockaddr_in6 *)&src)->sin6_addr.s6_addr;
+                static const uint8_t mapped[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff};
+                if (!memcmp(a, mapped, 12))
+                    ntp_client_seen(*(const uint32_t *)(a + 12), false, NULL);
+                else
+                {
+                    uint32_t h = 2166136261u; /* FNV-1a as slot key */
+                    for (int i = 0; i < 16; i++)
+                        h = (h ^ a[i]) * 16777619u;
+                    ntp_client_seen(h | 1, true, a);
+                }
+            }
         }
     }
 }

@@ -67,6 +67,19 @@ typedef enum
       "DNS server", "Optional, static mode only.")                                                                \
     X(NET_HOSTNAME, "net.hostname", "n_host", ST_STR, 0, "", 0, 31, NULL, SF_REBOOT | SF_NET, "network",          \
       "Hostname", "Empty: derived from the MAC address.")                                                         \
+    X(NET_MDNS, "net.mdns", "n_mdns", ST_BOOL, 1, NULL, 0, 1, NULL, SF_REBOOT, "network", "mDNS",                 \
+      "Announce <hostname>.local and the web, SSH and NTP services in the local network.")                        \
+    X(NET_IPV6, "net.ipv6", "n_v6", ST_ENUM, 0, NULL, 0, 2, "auto|static|off", SF_REBOOT | SF_NET, "network", "IPv6",  \
+      "auto: link-local + addresses from router advertisements (SLAAC). static: net.ipv6_addr. off: IPv4 only. "  \
+      "Web, SSH and NTP answer on IPv6; the PTP ports stay IPv4 / Layer 2.")                                      \
+    X(NET_IPV6_ADDR, "net.ipv6_addr", "n_v6a", ST_STR, 0, "", 0, 45, NULL, SF_REBOOT | SF_NET, "network",            \
+      "Static IPv6 address", "e.g. 2001:db8::10")                                                                  \
+    X(NET_IPV6_PREFIX, "net.ipv6_prefix", "n_v6p", ST_INT, 64, NULL, 1, 128, NULL, SF_REBOOT | SF_NET, "network",      \
+      "IPv6 prefix length", NULL)                                                                                  \
+    X(NET_IPV6_GW, "net.ipv6_gateway", "n_v6g", ST_STR, 0, "", 0, 45, NULL, SF_REBOOT | SF_NET, "network",            \
+      "IPv6 gateway", "Router for other prefixes (usually its fe80:: link-local address). Empty: only on-link.")  \
+    X(NET_IPV6_DNS, "net.ipv6_dns", "n_v6d", ST_STR, 0, "", 0, 45, NULL, SF_REBOOT | SF_NET, "network",              \
+      "IPv6 DNS server", "Optional, static mode.")                                                                \
     X(TIME_TZ, "time.tz", "t_tz", ST_STR, 0, "UTC0", 1, 63, NULL, 0, "time", "Time zone",                         \
       "POSIX TZ string for the display and the web page, e.g. CET-1CEST,M3.5.0,M10.5.0/3. PTP itself is always TAI.") \
     X(PTP_PRIO1, "ptp.priority1", "p_pr1", ST_INT, 128, NULL, 0, 255, NULL, 0, "ptp", "Priority 1",               \

@@ -17,6 +17,7 @@
 #include "esp_timer.h"
 #include "esp_system.h"
 #include "driver/gpio.h"
+#include "lwip/ip6_addr.h"
 
 static const char *TAG = "SETTINGS";
 #define NVS_NS "cfg"
@@ -267,6 +268,15 @@ static bool parse_value(int idx, const char *txt, int32_t *iv, char *sv, size_t 
                     snprintf(err, errlen, "%s: letters, digits and inner '-' only", d->key);
                     return false;
                 }
+        }
+        if ((idx == CFG_NET_IPV6_ADDR || idx == CFG_NET_IPV6_GW || idx == CFG_NET_IPV6_DNS) && l > 0)
+        {
+            ip6_addr_t a6;
+            if (!ip6addr_aton(txt, &a6))
+            {
+                snprintf(err, errlen, "%s: '%s' is not an IPv6 address", d->key, txt);
+                return false;
+            }
         }
         if (idx == CFG_GNSS_ECEF && l > 0)
         {
@@ -577,6 +587,11 @@ static bool validate_all(const int32_t *iv, char *const *sv, char *err, size_t e
     if (!iv[CFG_SSH_PWAUTH] && cli_ssh_key_count() == 0)
     {
         snprintf(err, errlen, "ssh.password_auth: add an SSH public key before turning password login off");
+        return false;
+    }
+    if (iv[CFG_NET_IPV6] == 1 && !sv[CFG_NET_IPV6_ADDR][0])
+    {
+        snprintf(err, errlen, "net.ipv6 static needs net.ipv6_addr");
         return false;
     }
     if (iv[CFG_DISP_EN] && (iv[CFG_PIN_SDA] < 0 || iv[CFG_PIN_SCL] < 0))
