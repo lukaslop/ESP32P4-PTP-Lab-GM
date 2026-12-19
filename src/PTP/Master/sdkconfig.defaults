@@ -67,3 +67,5 @@ CONFIG_LOG_MAXIMUM_LEVEL_INFO=y
 CONFIG_GPTIMER_CTRL_FUNC_IN_IRAM=y
 # wolfSSL runs in the SSH session tasks (own stacks), not in the main task
 CONFIG_ESP_WOLFSSL_NO_STACK_SIZE_BUILD_WARNING=y
+# ML-KEM for the post-quantum SSH key exchange mlkem768x25519-sha256
+CONFIG_ESP_WOLFSSL_ENABLE_MLKEM=y

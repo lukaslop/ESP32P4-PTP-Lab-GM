@@ -6,8 +6,7 @@ dependencies:
     version: "~1.1.0"
     rules:
       - if: "idf_version >= 6.0"
-  # SSH server for the network CLI (cli_ssh.c)
-  wolfssl/wolfssh:
-    version: "^1.4.20"
+  # wolfSSL for the SSH server of the network CLI (cli_ssh.c); wolfSSH itself
+  # is vendored in components/wolfssh (v1.6.0, newer than the registry)
   wolfssl/wolfssl:
     version: "^5.8.2"

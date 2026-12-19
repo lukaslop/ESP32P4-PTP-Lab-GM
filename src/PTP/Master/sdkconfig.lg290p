@@ -3467,8 +3467,7 @@ CONFIG_WOLFSSL_HAVE_TLS_EXTENSIONS=y
 #
 # wolfSSL Post Quantum Kyber KEM PQ
 #
-# default:
-# CONFIG_ESP_WOLFSSL_ENABLE_MLKEM is not set
+CONFIG_ESP_WOLFSSL_ENABLE_MLKEM=y
 # default:
 # CONFIG_WOLFSSL_ENABLE_KYBER is not set
 # end of wolfSSL Post Quantum Kyber KEM PQ

@@ -22,6 +22,7 @@
 #include <wolfssl/wolfcrypt/asn_public.h>
 #include <wolfssl/wolfcrypt/coding.h>
 #include <wolfssh/ssh.h>
+#include <wolfssh/version.h>
 #include "freertos/semphr.h"
 
 /* Client key types for public key login (see CMakeLists.txt) */
@@ -33,7 +34,7 @@ static const char *TAG = "SSH";
 
 #define SSH_PORT 22
 #define SSH_MAX_SESSIONS 2
-#define SSH_SESSION_STACK 16384
+#define SSH_SESSION_STACK 24576 /* ML-KEM key exchange left only ~2 KB of 16 KB */
 #define SSH_AUTH_TIMEOUT_S 60      /* to log in */
 #define SSH_IDLE_TIMEOUT_S (15 * 60) /* interactive session without input */
 #define SSH_MAX_AUTH_FAILS 3
@@ -45,6 +46,7 @@ static const char *TAG = "SSH";
 static WOLFSSH_CTX *s_ctx;
 static char s_fingerprint[64] = "-";
 static atomic_int s_sessions;
+static volatile int s_last_stack_free = -1; /* stack headroom of the last finished session, bytes */
 static char s_peers[SSH_MAX_SESSIONS][20];
 static portMUX_TYPE s_peer_lock = portMUX_INITIALIZER_UNLOCKED;
 
@@ -685,7 +687,8 @@ out:
     portENTER_CRITICAL(&s_peer_lock);
     s_peers[s->slot][0] = '\0';
     portEXIT_CRITICAL(&s_peer_lock);
-    ESP_LOGI(TAG, "%s: session closed (stack left %u)", s->peer, (unsigned)uxTaskGetStackHighWaterMark(NULL));
+    s_last_stack_free = (int)uxTaskGetStackHighWaterMark(NULL);
+    ESP_LOGI(TAG, "%s: session closed (stack left %d of %d)", s->peer, s_last_stack_free, SSH_SESSION_STACK);
     free(s);
     atomic_fetch_sub(&s_sessions, 1);
     vTaskDelete(NULL);
@@ -845,6 +848,8 @@ int cmd_ssh(cli_session_t *s, int argc, char **argv)
         cli_printf(s, "port %d, host key ECDSA P-256 %s\n", SSH_PORT, s_fingerprint);
     cli_printf(s, "login      user %s, public key%s, %d authorized key(s)\n", user[0] ? user : "-",
                CFG_I(SSH_PWAUTH) ? " or password" : " only", s_nkeys);
+    cli_printf(s, "wolfSSH    %s, stack headroom of the last session: %d of %d bytes\n", LIBWOLFSSH_VERSION_STRING,
+               s_last_stack_free, SSH_SESSION_STACK);
     char peers[SSH_MAX_SESSIONS][20];
     portENTER_CRITICAL(&s_peer_lock);
     memcpy(peers, s_peers, sizeof(peers));

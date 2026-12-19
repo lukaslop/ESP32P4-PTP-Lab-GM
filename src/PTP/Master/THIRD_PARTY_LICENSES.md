@@ -3,12 +3,12 @@
 The source code of this project is MIT licensed (see `/LICENSE`).
 
 The firmware links the following components, fetched by the ESP-IDF component
-manager (`main/idf_component.yml`):
+manager (`main/idf_component.yml`) or kept in `components/`:
 
 | Component | License | Used for |
 |---|---|---|
 | wolfSSL (`wolfssl/wolfssl`) | GPLv3 or commercial | cryptography for the SSH CLI |
-| wolfSSH (`wolfssl/wolfssh`) | GPLv3 or commercial | SSH server (`main/cli_ssh.c`) |
+| wolfSSH 1.6.0 (vendored in `components/wolfssh`, from github.com/wolfSSL/wolfssh tag `v1.6.0-stable`) | GPLv3 or commercial | SSH server (`main/cli_ssh.c`) |
 | ESP-IDF, `espressif/ip101` | Apache-2.0 | framework, PHY driver |
 | u8g2 (`components/u8g2`) | BSD-2-Clause | OLED display |
 

@@ -17,13 +17,6 @@ dependencies:
     source:
       type: idf
     version: 6.1.1
-  wolfssl/wolfssh:
-    component_hash: 24d623360c07374a90b1ade8d1218b24bb7b661fd51ace9135dccf510a338927
-    dependencies: []
-    source:
-      registry_url: https://components.espressif.com/
-      type: service
-    version: 1.4.20
   wolfssl/wolfssl:
     component_hash: 4d619e882c19d967bbaa53302e3bd2bdb8c611b5efb13302171aace809fccfdf
     dependencies: []
@@ -34,8 +27,7 @@ dependencies:
 direct_dependencies:
 - espressif/ip101
 - idf
-- wolfssl/wolfssh
 - wolfssl/wolfssl
-manifest_hash: c354c7261cbaed9dbe9e2271a6a984f2b9c199ccd86dd9325b4d3799717c4b9f
+manifest_hash: c80f7d9341bf5acc77b2cd04dadf6d1a026976986e76076f520f362fad485139
 target: esp32p4
 version: 3.0.0
