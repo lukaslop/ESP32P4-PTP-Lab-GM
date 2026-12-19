@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>PTP Master &mdash; Log</title>
+<style>
+  :root {
+    --bg-0:#0b1018; --bg-1:#121a26; --bg-2:#1a2536; --bg-3:#233047;
+    --line:#2a3a55; --line-soft:#1f2c42;
+    --text:#e6edf7; --text-dim:#8fa1bf; --text-mute:#5a6c8a;
+    --accent:#4ec9b0; --accent-2:#7aa2f7;
+    --ok:#50fa7b; --warn:#ffb86c; --err:#ff5577; --info:#8be9fd;
+    --mono:ui-monospace,"SF Mono","JetBrains Mono","Cascadia Code",Consolas,monospace;
+    --sans:-apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;
+  }
+  * { box-sizing:border-box; }
+  html,body { margin:0; height:100%; background:var(--bg-0); color:var(--text); font-family:var(--sans); }
+  .wrap { display:flex; flex-direction:column; height:100%; max-width:1280px; margin:0 auto; padding:20px 20px 16px; }
+  header { display:flex; align-items:center; justify-content:space-between; gap:16px; flex-wrap:wrap;
+           padding-bottom:14px; border-bottom:1px solid var(--line-soft); margin-bottom:12px; }
+  header h1 { margin:0; font-size:20px; font-weight:600; }
+  a { color:var(--accent-2); }
+  .bar { display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-bottom:10px; font-size:13px; color:var(--text-dim); }
+  select, button { background:var(--bg-3); color:var(--text); border:1px solid var(--line); border-radius:8px;
+                   padding:6px 12px; font-size:13px; font-family:var(--sans); cursor:pointer; }
+  button:hover, select:hover { border-color:var(--accent); }
+  label { display:inline-flex; align-items:center; gap:6px; cursor:pointer; }
+  input[type=checkbox] { accent-color:var(--accent); }
+  #log { flex:1; overflow:auto; margin:0; padding:12px 14px; background:var(--bg-1); border:1px solid var(--line-soft);
+         border-radius:12px; font-family:var(--mono); font-size:12px; line-height:1.45; white-space:pre-wrap; word-break:break-word; }
+  .E { color:var(--err); } .W { color:var(--warn); } .I { color:var(--text); } .D, .V { color:var(--text-mute); }
+  .gap { color:var(--text-mute); font-style:italic; }
+  #status { font-family:var(--mono); font-size:12px; }
+  .spacer { flex:1; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>Log</h1>
+    <div><a href="/">&larr; Status</a> &nbsp; <a href="/settings">Settings</a></div>
+  </header>
+  <div class="bar">
+    <span>Level</span>
+    <select id="level">
+      <option value="setting">as configured (log.level)</option>
+      <option value="error">error</option>
+      <option value="warn">warn</option>
+      <option value="info">info</option>
+      <option value="none">none</option>
+    </select>
+    <label><input type="checkbox" id="follow" checked> follow</label>
+    <label><input type="checkbox" id="pause"> pause</label>
+    <button id="clear">Clear view</button>
+    <span class="spacer"></span>
+    <span id="status">connecting&hellip;</span>
+  </div>
+  <pre id="log"></pre>
+</div>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+let pos = 0, busy = false, setLevel = null;
+const MAX_LINES = 5000;
+
+function append(text) {
+  const box = $("log");
+  const atBottom = box.scrollTop + box.clientHeight >= box.scrollHeight - 30;
+  const frag = document.createDocumentFragment();
+  for (const line of text.split("\n")) {
+    if (!line) continue;
+    const span = document.createElement("span");
+    const c = line[0];
+    span.className = "EWIDV".includes(c) && line[1] === " " ? c : "";
+    span.textContent = line + "\n";
+    frag.appendChild(span);
+  }
+  box.appendChild(frag);
+  while (box.childNodes.length > MAX_LINES) box.removeChild(box.firstChild);
+  if ($("follow").checked && atBottom || $("follow").checked && setLevel === null) box.scrollTop = box.scrollHeight;
+}
+
+async function poll() {
+  if (busy || $("pause").checked) return;
+  busy = true;
+  try {
+    for (let i = 0; i < 8; i++) { /* catch up in 4 KB steps */
+      const r = await fetch("/api/log?pos=" + pos, { credentials: "same-origin" });
+      if (!r.ok) throw new Error(r.status === 401 ? "authentication required" : "HTTP " + r.status);
+      const j = await r.json();
+      if (j.lost) append("[... " + j.lost + " bytes of log skipped ...]");
+      if (j.text) append(j.text);
+      pos = j.pos;
+      if (setLevel === null) { setLevel = j.temporary ? j.level : "setting"; $("level").value = setLevel; }
+      $("status").textContent = "level " + j.level + (j.temporary ? " (until reboot)" : "") + " · live";
+      if (j.text.length < 4000) break;
+    }
+  } catch (e) {
+    $("status").textContent = e.message;
+  } finally { busy = false; }
+}
+
+$("level").onchange = async () => {
+  const v = $("level").value;
+  try {
+    const r = await fetch("/api/log/level?l=" + v, { method: "POST", credentials: "same-origin" });
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    setLevel = v;
+  } catch (e) { $("status").textContent = "level not changed: " + e.message; }
+};
+$("clear").onclick = () => { $("log").textContent = ""; };
+setInterval(poll, 1000);
+poll();
+</script>
+</body>
+</html>

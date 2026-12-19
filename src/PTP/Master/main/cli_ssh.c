@@ -235,6 +235,8 @@ static bool parse_key_line(const char *line, ssh_key_t *k, char *err, size_t err
         for (const char *c = comment; *c && o < sizeof(k->comment) - 1; c++)
             if (*c >= 0x20 && *c < 0x7f && *c != '"' && *c != '\\')
                 k->comment[o++] = *c;
+        while (o > 0 && (k->comment[o - 1] == ' ' || k->comment[o - 1] == '\t'))
+            k->comment[--o] = '\0';
     }
     blob_fingerprint(k->blob, k->blob_len, k->fp, sizeof(k->fp));
     return true;
@@ -394,6 +396,91 @@ size_t cli_ssh_json(char *out, size_t n)
     xSemaphoreGive(s_key_mtx);
     o += snprintf(out + o, o < n ? n - o : 0, "]}");
     return o;
+}
+
+size_t cli_ssh_keys_text(char *out, size_t n)
+{
+    size_t o = 0;
+    out[0] = '\0';
+    xSemaphoreTake(s_key_mtx, portMAX_DELAY);
+    for (int i = 0; i < s_nkeys; i++)
+    {
+        char b64[300];
+        word32 bl = sizeof(b64);
+        if (Base64_Encode_NoNl(s_keys[i].blob, s_keys[i].blob_len, (byte *)b64, &bl) != 0)
+            continue;
+        b64[bl] = '\0';
+        o += snprintf(out + o, o < n ? n - o : 0, "%s %s%s%s\n", s_keys[i].type, b64, s_keys[i].comment[0] ? " " : "",
+                      s_keys[i].comment);
+    }
+    xSemaphoreGive(s_key_mtx);
+    return o;
+}
+
+int cli_ssh_keys_import(const char *text, char *err, size_t errlen)
+{
+    int added = 0;
+    const char *p = text;
+    while (p && *p)
+    {
+        const char *nl = strchr(p, '\n');
+        size_t l = nl ? (size_t)(nl - p) : strlen(p);
+        char line[512];
+        if (l >= sizeof(line))
+            l = sizeof(line) - 1;
+        memcpy(line, p, l);
+        line[l] = '\0';
+        p = nl ? nl + 1 : NULL;
+        if (!line[strspn(line, " \t\r")])
+            continue;
+        esp_err_t e = cli_ssh_key_add(line, err, errlen);
+        if (e == ESP_OK)
+            added++;
+        else if (e != ESP_ERR_INVALID_STATE) /* "already authorized" is fine */
+            return -1;
+    }
+    return added;
+}
+
+/* settings_export_json() with the keys appended as one more member */
+size_t cli_export_json(char *out, size_t n)
+{
+    size_t len = settings_export_json(out, n);
+    if (len >= n)
+        return len;
+    char *keys = malloc(SSH_MAX_KEYS * 360 + 1);
+    if (!keys)
+        return len;
+    cli_ssh_keys_text(keys, SSH_MAX_KEYS * 360 + 1);
+    if (keys[0])
+    {
+        /* drop the closing "}\n" (or "\n}\n"), append, close again */
+        char *close = strrchr(out, '}');
+        if (close)
+        {
+            while (close > out && (close[-1] == '\n' || close[-1] == ' '))
+                close--;
+            size_t o = close - out;
+            bool empty = (o > 0 && out[o - 1] == '{');
+            o += snprintf(out + o, n - o, "%s\n  \"ssh.authorized_keys\": \"", empty ? "" : ",");
+            for (const char *c = keys; *c && o + 4 < n; c++)
+            {
+                if (*c == '\n')
+                {
+                    if (c[1])
+                        out[o++] = '\\', out[o++] = 'n';
+                }
+                else if (*c == '"' || *c == '\\')
+                    out[o++] = '\\', out[o++] = *c;
+                else
+                    out[o++] = *c;
+            }
+            o += snprintf(out + o, n - o, "\"\n}\n");
+            len = o;
+        }
+    }
+    free(keys);
+    return len;
 }
 
 /* ── Output ─────────────────────────────────────────────────────────────── */

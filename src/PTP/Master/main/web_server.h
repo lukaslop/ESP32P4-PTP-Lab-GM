@@ -1332,7 +1332,7 @@ static esp_err_t settings_get_handler(httpd_req_t *req)
 
 static esp_err_t settings_export_handler(httpd_req_t *req)
 {
-    return settings_send_json(req, settings_export_json, "attachment; filename=\"ptp-master-settings.json\"");
+    return settings_send_json(req, cli_export_json, "attachment; filename=\"ptp-master-settings.json\"");
 }
 
 static esp_err_t settings_json_error(httpd_req_t *req, const char *status, const char *msg)
@@ -1359,7 +1359,7 @@ static esp_err_t settings_post_handler(httpd_req_t *req)
     if (httpd_req_get_hdr_value_str(req, "Content-Type", ct, sizeof(ct)) != ESP_OK ||
         strncasecmp(ct, "application/json", 16) != 0)
         return settings_json_error(req, "415 Unsupported Media Type", "Content-Type must be application/json");
-    if (req->content_len <= 0 || req->content_len > 6144)
+    if (req->content_len <= 0 || req->content_len > 16384)
         return settings_json_error(req, "400 Bad Request", "body missing or too large");
 
     char *body = malloc(req->content_len + 1);
@@ -1404,6 +1404,22 @@ static esp_err_t settings_post_handler(httpd_req_t *req)
     }
 
     char err[200];
+    /* ssh.authorized_keys (settings export) is not a setting: add the keys */
+    int added = 0;
+    for (int i = 0; i < n; i++)
+        if (!strcmp(keys[i], "ssh.authorized_keys"))
+        {
+            added = cli_ssh_keys_import(vals[i], err, sizeof(err));
+            if (added < 0)
+            {
+                free(body);
+                return settings_json_error(req, "400 Bad Request", err);
+            }
+            keys[i] = keys[n - 1];
+            vals[i] = vals[n - 1];
+            n--;
+            i--;
+        }
     esp_err_t e = settings_set_batch(keys, vals, n, err, sizeof(err));
     free(body);
     if (e != ESP_OK)
@@ -1428,6 +1444,90 @@ static esp_err_t settings_reset_handler(httpd_req_t *req)
     snprintf(out, sizeof(out), "{\"ok\":true,\"reboot_required\":%s}", settings_reboot_required() ? "true" : "false");
     httpd_resp_set_type(req, "application/json");
     return httpd_resp_sendstr(req, out);
+}
+
+/* ----------------------------------------------------------------------------
+ *  Log in the browser (the RAM ring of cli.c, like 'log follow')
+ *
+ *  GET  /log                  -> log page
+ *  GET  /api/log?pos=N        -> {"pos":..,"lost":..,"level":..,"text":".."}
+ *                                (new text from byte position N, 0 = oldest)
+ *  POST /api/log/level?l=X    -> none|error|warn|info until reboot, or
+ *                                "setting" (back to log.level)
+ *  Admin auth: the log names clients, IPs and logins.
+ * --------------------------------------------------------------------------- */
+extern const char log_html_start[] asm("_binary_log_html_start");
+extern const char log_html_end[] asm("_binary_log_html_end");
+
+static esp_err_t log_page_handler(httpd_req_t *req)
+{
+    httpd_resp_set_type(req, "text/html; charset=utf-8");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-cache, no-store, must-revalidate");
+    return httpd_resp_send(req, log_html_start, log_html_end - log_html_start - 1);
+}
+
+static int s_web_log_level = -1; /* temporary level set from the log page */
+
+static esp_err_t log_get_handler(httpd_req_t *req)
+{
+    if (ota_check_basic_auth(req) != ESP_OK)
+        return ESP_FAIL;
+    char q[48] = {0}, v[16] = {0};
+    uint32_t pos = 0, lost = 0;
+    if (httpd_req_get_url_query_str(req, q, sizeof(q)) == ESP_OK && httpd_query_key_value(q, "pos", v, sizeof(v)) == ESP_OK)
+        pos = strtoul(v, NULL, 10);
+    char *raw = malloc(4097), *out = malloc(4097 * 6 + 160);
+    if (!raw || !out)
+    {
+        free(raw);
+        free(out);
+        return httpd_resp_send_500(req);
+    }
+    size_t n = cli_log_read(&pos, raw, 4097, &lost);
+    size_t o = snprintf(out, 160, "{\"pos\":%" PRIu32 ",\"lost\":%" PRIu32 ",\"level\":\"%s\",\"temporary\":%s,\"text\":\"",
+                        pos, lost, cli_log_level_name(s_web_log_level >= 0 ? s_web_log_level : CFG_I(LOG_LEVEL)),
+                        s_web_log_level >= 0 ? "true" : "false");
+    for (size_t i = 0; i < n; i++)
+    {
+        unsigned char c = (unsigned char)raw[i];
+        if (c == '"' || c == '\\')
+            out[o++] = '\\', out[o++] = c;
+        else if (c == '\n')
+            out[o++] = '\\', out[o++] = 'n';
+        else if (c < 0x20)
+            o += sprintf(out + o, "\\u%04x", c);
+        else
+            out[o++] = c; /* UTF-8 passes through */
+    }
+    o += sprintf(out + o, "\"}");
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    esp_err_t r = httpd_resp_send(req, out, o);
+    free(raw);
+    free(out);
+    return r;
+}
+
+static esp_err_t log_level_handler(httpd_req_t *req)
+{
+    if (ota_check_basic_auth(req) != ESP_OK)
+        return ESP_FAIL;
+    char q[48] = {0}, v[16] = {0};
+    if (httpd_req_get_url_query_str(req, q, sizeof(q)) != ESP_OK || httpd_query_key_value(q, "l", v, sizeof(v)) != ESP_OK)
+        return settings_json_error(req, "400 Bad Request", "l=none|error|warn|info|setting");
+    int lvl = -1;
+    if (strcmp(v, "setting"))
+    {
+        for (int i = 0; i <= CONFIG_LOG_MAXIMUM_LEVEL; i++)
+            if (!strcmp(v, cli_log_level_name(i)))
+                lvl = i;
+        if (lvl < 0)
+            return settings_json_error(req, "400 Bad Request", "l=none|error|warn|info|setting");
+    }
+    cli_log_set_level(lvl);
+    s_web_log_level = lvl;
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_sendstr(req, "{\"ok\":true}");
 }
 
 /* ----------------------------------------------------------------------------
@@ -1541,7 +1641,7 @@ static httpd_handle_t web_server_start(void)
     config.server_port      = 80;
     config.ctrl_port        = 32768;        /* default; explicit for clarity */
     config.max_open_sockets = 8;            /* page polls 5 endpoints in parallel; needs CONFIG_LWIP_MAX_SOCKETS >= 11 (+1 NTP) */
-    config.max_uri_handlers = 24; /* +5: settings page/API */ /* +2: /api/gnss/raw, /api/gnss/cmd (LG290P) */           /* /, status, OTA x3, bmca x2, reboot, sats, clients, offsets, metrics (12 used) */
+    config.max_uri_handlers = 32; /* settings, SSH keys, log */ /* +2: /api/gnss/raw, /api/gnss/cmd (LG290P) */           /* /, status, OTA x3, bmca x2, reboot, sats, clients, offsets, metrics (12 used) */
     config.stack_size       = 8192;         /* OTA needs slightly more stack */
     config.lru_purge_enable = true;
     config.recv_wait_timeout = 30;          /* OTA: large uploads can pause */
@@ -1624,6 +1724,12 @@ static httpd_handle_t web_server_start(void)
     static const httpd_uri_t uri_ssh_get = {.uri = "/api/ssh", .method = HTTP_GET, .handler = ssh_get_handler};
     static const httpd_uri_t uri_ssh_keys = {.uri = "/api/ssh/keys", .method = HTTP_POST, .handler = ssh_keys_post_handler};
     httpd_register_uri_handler(server, &uri_ssh_get);
+    static const httpd_uri_t uri_log_page = {.uri = "/log", .method = HTTP_GET, .handler = log_page_handler};
+    static const httpd_uri_t uri_log_get = {.uri = "/api/log", .method = HTTP_GET, .handler = log_get_handler};
+    static const httpd_uri_t uri_log_level = {.uri = "/api/log/level", .method = HTTP_POST, .handler = log_level_handler};
+    httpd_register_uri_handler(server, &uri_log_page);
+    httpd_register_uri_handler(server, &uri_log_get);
+    httpd_register_uri_handler(server, &uri_log_level);
     httpd_register_uri_handler(server, &uri_ssh_keys);
     httpd_register_uri_handler(server, &uri_ota_page);
     httpd_register_uri_handler(server, &uri_ota_info);

@@ -10,7 +10,7 @@ idf_component_register(
         "cli.c"
         "cli_ssh.c"
     INCLUDE_DIRS "."
-    EMBED_TXTFILES "settings.html"
+    EMBED_TXTFILES "settings.html" "log.html"
     REQUIRES
         # networking stack
         esp_eth esp_event esp_netif lwip

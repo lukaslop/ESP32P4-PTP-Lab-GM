@@ -15,6 +15,7 @@
 #define CLI_H
 
 #include <stdbool.h>
+#include <stdint.h>
 #include <stddef.h>
 
 #ifdef __cplusplus
@@ -67,6 +68,14 @@ void cli_apply_log_level(void);
 /* Copy every log line into a RAM ring buffer for 'log show' / 'log follow'
  * (output to the serial console is unchanged). Call first thing at boot. */
 void cli_log_capture_start(void);
+/* Read the log ring from *pos on (byte position since boot; 0 = oldest
+ * still kept): up to n-1 bytes, NUL-terminated. *lost = bytes overwritten
+ * before they could be read. Returns the byte count. */
+size_t cli_log_read(uint32_t *pos, char *out, size_t n, uint32_t *lost);
+uint32_t cli_log_head(void);
+/* Temporary log level (until reboot); -1 = back to the setting log.level. */
+bool cli_log_set_level(int level);
+const char *cli_log_level_name(int level);
 
 #ifdef __cplusplus
 }

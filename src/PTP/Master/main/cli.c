@@ -323,11 +323,12 @@ static int cmd_config(cli_session_t *s, int argc, char **argv)
     }
     if (!strcmp(sub, "export"))
     {
-        size_t cap = 4096;
+        size_t cap = 12288;
         char *buf = malloc(cap);
         if (!buf)
             return 1;
-        size_t len = settings_export_json(buf, cap);
+        extern size_t cli_export_json(char *out, size_t n);
+        size_t len = cli_export_json(buf, cap);
         if (len < cap)
             cli_puts(s, buf);
         free(buf);
@@ -356,6 +357,20 @@ static int cmd_config(cli_session_t *s, int argc, char **argv)
         }
         const char *keys[64], *vals[64];
         int n = settings_parse_flat_json(json, keys, vals, 64);
+        for (int i = 0; n > 0 && i < n; i++)
+            if (!strcmp(keys[i], "ssh.authorized_keys"))
+            {
+                extern int cli_ssh_keys_import(const char *text, char *err, size_t errlen);
+                int a = cli_ssh_keys_import(vals[i], err, sizeof(err));
+                if (a < 0)
+                    cli_printf(s, "SSH keys not imported: %s\n", err);
+                else if (a > 0)
+                    cli_printf(s, "%d SSH key(s) added\n", a);
+                keys[i] = keys[n - 1];
+                vals[i] = vals[n - 1];
+                n--;
+                i--;
+            }
         if (n < 0)
             cli_printf(s, "not a flat JSON object\n");
         else if (settings_set_batch(keys, vals, n, err, sizeof(err)) != ESP_OK)
@@ -454,6 +469,43 @@ static size_t ring_read(uint32_t *pos, char *out, size_t n, uint32_t *lost)
     portEXIT_CRITICAL(&s_ring_lock);
     out[got] = '\0';
     return got;
+}
+
+size_t cli_log_read(uint32_t *pos, char *out, size_t n, uint32_t *lost)
+{
+    if (*pos == 0 && s_ring_head > LOG_RING_SIZE)
+        *pos = s_ring_head - LOG_RING_SIZE;
+    return ring_read(pos, out, n, lost);
+}
+
+uint32_t cli_log_head(void)
+{
+    portENTER_CRITICAL(&s_ring_lock);
+    uint32_t h = s_ring_head;
+    portEXIT_CRITICAL(&s_ring_lock);
+    return h;
+}
+
+static int s_tmp_level = -1; /* temporary level from the web log page, -1 none */
+
+bool cli_log_set_level(int level)
+{
+    if (level < 0)
+    {
+        s_tmp_level = -1;
+        cli_apply_log_level();
+        return true;
+    }
+    if (level > CONFIG_LOG_MAXIMUM_LEVEL)
+        return false;
+    s_tmp_level = level;
+    esp_log_level_set("*", (esp_log_level_t)level);
+    return true;
+}
+
+const char *cli_log_level_name(int level)
+{
+    return (level >= 0 && level < 6) ? k_levels[level] : "?";
 }
 
 static int cmd_log(cli_session_t *s, int argc, char **argv)
