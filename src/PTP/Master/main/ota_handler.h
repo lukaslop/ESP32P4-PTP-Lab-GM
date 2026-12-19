@@ -418,6 +418,82 @@ static esp_err_t ota_upload_handler(httpd_req_t *req)
 /* ----------------------------------------------------------------------------
  *  GET /api/ota/info  --  JSON describing partitions + current OTA state
  * --------------------------------------------------------------------------- */
+/* ----------------------------------------------------------------------------
+ *  Rollback after OTA (CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE)
+ *
+ *  The bootloader starts a freshly updated app as "pending verify". The app
+ *  confirms itself once it is healthy: Ethernet link, an IPv4 address, the
+ *  web server running and the timing core up. Otherwise, after
+ *  OTA_HEALTH_TIMEOUT_S, it marks itself invalid and reboots into the
+ *  previous firmware. A crash or watchdog reset before the confirmation makes
+ *  the bootloader fall back by itself. (Bootloaders built without rollback
+ *  support leave the state at "new"; the check runs the same way, only the
+ *  automatic fallback after a crash needs the new bootloader.)
+ * --------------------------------------------------------------------------- */
+#define OTA_HEALTH_TIMEOUT_S 300
+static const char *volatile g_ota_img_state = "unknown";
+
+static const char *ota_state_name(esp_ota_img_states_t s)
+{
+    switch (s)
+    {
+    case ESP_OTA_IMG_NEW: return "new";
+    case ESP_OTA_IMG_PENDING_VERIFY: return "pending-verify";
+    case ESP_OTA_IMG_VALID: return "valid";
+    case ESP_OTA_IMG_INVALID: return "invalid";
+    case ESP_OTA_IMG_ABORTED: return "aborted";
+    default: return "undefined";
+    }
+}
+
+static bool ota_healthy(void);
+
+static void ota_health_task(void *arg)
+{
+    (void)arg;
+    for (int s = 0; s < OTA_HEALTH_TIMEOUT_S; s++)
+    {
+        if (ota_healthy())
+        {
+            if (esp_ota_mark_app_valid_cancel_rollback() == ESP_OK)
+            {
+                g_ota_img_state = "valid";
+                ESP_LOGW(OTA_TAG, "new firmware healthy after %d s: confirmed (no rollback)", s);
+            }
+            vTaskDelete(NULL);
+            return;
+        }
+        vTaskDelay(pdMS_TO_TICKS(1000));
+    }
+    ESP_LOGE(OTA_TAG, "new firmware not healthy within %d s (link/IP/web/timing core): rolling back",
+             OTA_HEALTH_TIMEOUT_S);
+    if (esp_ota_check_rollback_is_possible())
+        esp_ota_mark_app_invalid_rollback_and_reboot();
+    ESP_LOGE(OTA_TAG, "no previous firmware to roll back to: keeping this one");
+    esp_ota_mark_app_valid_cancel_rollback();
+    g_ota_img_state = "valid";
+    vTaskDelete(NULL);
+}
+
+/* Call once the web server runs. */
+static void ota_health_start(void)
+{
+    const esp_partition_t *running = esp_ota_get_running_partition();
+    esp_ota_img_states_t st;
+    if (!running || esp_ota_get_state_partition(running, &st) != ESP_OK)
+    {
+        g_ota_img_state = "factory";
+        return;
+    }
+    g_ota_img_state = ota_state_name(st);
+    if (st == ESP_OTA_IMG_PENDING_VERIFY || st == ESP_OTA_IMG_NEW)
+    {
+        ESP_LOGW(OTA_TAG, "firmware in %s state: confirming once healthy, else rollback in %d s",
+                 g_ota_img_state, OTA_HEALTH_TIMEOUT_S);
+        xTaskCreate(ota_health_task, "ota_health", 3072, NULL, 2, NULL);
+    }
+}
+
 static esp_err_t ota_info_handler(httpd_req_t *req)
 {
     const esp_partition_t *running = esp_ota_get_running_partition();
@@ -465,9 +541,10 @@ static esp_err_t ota_info_handler(httpd_req_t *req)
                     app ? app->time : "?");
 
     off = web_append(buf, sizeof(buf), off,
-                    ",\"ota_in_progress\":%s,\"ota_supported\":%s}",
+                    ",\"ota_in_progress\":%s,\"ota_supported\":%s,\"image_state\":\"%s\",\"rollback_possible\":%s}",
                     atomic_load(&g_ota_in_progress) ? "true" : "false",
-                    next_upd ? "true" : "false");
+                    next_upd ? "true" : "false", g_ota_img_state,
+                    esp_ota_check_rollback_is_possible() ? "true" : "false");
 
     httpd_resp_set_type(req, "application/json");
     httpd_resp_set_hdr(req, "Cache-Control", "no-cache, no-store, must-revalidate");

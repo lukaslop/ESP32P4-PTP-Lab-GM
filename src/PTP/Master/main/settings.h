@@ -90,6 +90,28 @@ typedef enum
       "sh1106|ssd1306|ssd1315", SF_REBOOT, "display", "Controller", "SH1106: 1.3\" modules, SSD1306/SSD1315: 0.96\".") \
     X(DISP_CYCLE, "display.cycle_s", "d_cyc", ST_INT, SETTINGS_DEF_DISP_CYCLE, NULL, 0, 3600, NULL, 0, "display",  \
       "Cycle screens every (s)", "0 = only with the button.")                                                     \
+    X(PTP_XCHECK, "ptp.xcheck", "p_xc", ST_BOOL, 1, NULL, 0, 1, NULL, 0, "ptp", "Cross-check other grandmaster",     \
+      "While another grandmaster is active (this unit passive), measure its offset to this clock.")               \
+    X(HOLD_TEMPCOMP, "holdover.temp_comp", "h_tc", ST_BOOL, 1, NULL, 0, 1, NULL, 0, "ptp",                           \
+      "Temperature-compensated holdover",                                                                          \
+      "Correct the held frequency for the chip temperature, with a model learned while locked.")                 \
+    X(CAL_CABLE, "cal.antenna_cable_ns", "c_cab", ST_INT, 0, NULL, -100000, 100000, NULL, 0, "calibration",      \
+      "Antenna cable delay (ns)",                                                                                  \
+      "Signal delay from the antenna to the receiver: cable (about 4-5 ns per metre of coax), splitters, "        \
+      "amplifiers. Moves the clock earlier by this amount.")                                                       \
+    X(CAL_PPS_IN, "cal.pps_input_ns", "c_pps", ST_INT, 0, NULL, -100000, 100000, NULL, 0, "calibration",           \
+      "PPS input delay (ns)", "Delay from the receiver's PPS pin to the capture (wiring, level shifter).")        \
+    X(CAL_PTP_TX, "cal.ptp_tx_ns", "c_ptx", ST_INT, 0, NULL, -10000, 10000, NULL, 0, "calibration",                \
+      "PTP transmit latency (ns)", "From the MAC timestamp to the wire (PHY). Added to Sync origin timestamps.")  \
+    X(CAL_PTP_RX, "cal.ptp_rx_ns", "c_prx", ST_INT, 0, NULL, -10000, 10000, NULL, 0, "calibration",                \
+      "PTP receive latency (ns)", "From the wire to the MAC timestamp (PHY). Subtracted from Delay_Req receive "   \
+      "timestamps.")                                                                                               \
+    X(PIN_PPS_OUT, "pin.pps_out", "g_ppso", ST_GPIO, -1, NULL, 1, 0, NULL, SF_REBOOT, "pins", "PPS output",           \
+      "Pulse from the PTP hardware clock (pps_out.freq), for measuring the unit with an oscilloscope or "         \
+      "time interval counter. none: off.")                                                                         \
+    X(PPS_OUT_FREQ, "pps_out.freq", "p_ofrq", ST_ENUM, 0, NULL, 0, 14,                                              \
+      "1pps|2|4|8|16|32|64|128|256|512|1024|2048|4096|8192|16384", SF_REBOOT, "calibration", "PPS output frequency", \
+      "1pps: a short pulse at each full second. Other values (Hz): square wave locked to the clock.")             \
     X(LOG_LEVEL, "log.level", "l_lvl", ST_ENUM, 1, NULL, 0, CONFIG_LOG_MAXIMUM_LEVEL, "none|error|warn|info|debug", \
       0, "system", "Console log level", "Messages on the serial console. error: only problems.")                \
     X(SSH_EN, "ssh.enable", "s_en", ST_BOOL, 1, NULL, 0, 1, NULL, SF_REBOOT, "system", "SSH CLI",                   \

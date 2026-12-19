@@ -166,6 +166,19 @@ static int cmd_ptp(cli_session_t *s, int argc, char **argv)
                    G2_DOMAIN, g2_active_clients(), g2_grants, g2_denials, g2_dreq_rx);
     else
         cli_printf(s, "G.8275.2   off\n");
+    xcheck_info_t xc;
+    xcheck_get(&xc);
+    if (xc.valid)
+        cli_printf(s,
+                   "xcheck     vs %02X%02X%02X.%02X%02X.%02X%02X%02X: offset %+lld ns (mean %+.1f, sd %.1f over %d), "
+                   "path delay %lld ns, %lld s ago\n",
+                   xc.peer[0], xc.peer[1], xc.peer[2], xc.peer[3], xc.peer[4], xc.peer[5], xc.peer[6], xc.peer[7],
+                   (long long)xc.offset_ns, xc.mean_ns, xc.sd_ns, xc.n, (long long)xc.delay_ns,
+                   (long long)((esp_timer_get_time() / 1000 - xc.updated_ms) / 1000));
+    else
+        cli_printf(s, "xcheck     %s\n", !CFG_I(PTP_XCHECK) ? "off (ptp.xcheck)"
+                                      : (g_i_am_master ? "this unit is the active grandmaster (a passive unit measures it)"
+                                                       : "no result yet"));
     return 0;
 }
 
@@ -200,6 +213,34 @@ static int cmd_sys(cli_session_t *s, int argc, char **argv)
                (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
     cli_printf(s, "emac       %" PRIu32 " restarts\n", g_emac_restart_count);
     cli_printf(s, "reset      %s\n", reset_reason_str(esp_reset_reason()));
+    const esp_partition_t *rp = esp_ota_get_running_partition();
+    cli_printf(s, "partition  %s, image %s%s\n", rp ? rp->label : "?", g_ota_img_state,
+               esp_ota_check_rollback_is_possible() ? ", previous firmware available for rollback" : "");
+    return 0;
+}
+
+static int cmd_holdover(cli_session_t *s, int argc, char **argv)
+{
+    if (argc > 1 && !strcmp(argv[1], "reset"))
+    {
+        hm_reset();
+        cli_printf(s, "temperature model cleared; it is learned again while locked\n");
+        return 0;
+    }
+    hm_info_t hm;
+    hm_get(&hm);
+    cli_printf(s, "state      %s\n", g_holdover ? "IN HOLDOVER" : "not in holdover");
+    cli_printf(s, "temp comp  %s (holdover.temp_comp), chip at %.1f degC\n", CFG_I(HOLD_TEMPCOMP) ? "on" : "off",
+               hm.temp_c);
+    if (hm.bins)
+        cli_printf(s, "model      %d bins, %.0f..%.0f degC\n", hm.bins, hm.t_min, hm.t_max);
+    else
+        cli_printf(s, "model      no data yet (learned while locked, 5 min per 1 degC bin)\n");
+    if (isfinite(hm.slope_ppb_c))
+        cli_printf(s, "slope      %+.2f ppb/degC\n", hm.slope_ppb_c);
+    else
+        cli_printf(s, "slope      unknown (needs at least 3 degC of range)\n");
+    cli_printf(s, "samples    %" PRIu32 " since boot\n", hm.samples);
     return 0;
 }
 
@@ -239,6 +280,10 @@ static const cli_cmd_t k_main_cmds[] = {
      "\t~/.ssh/id_ed25519.pub (Ed25519 or ECDSA)\n"
      "key del <n>\tremove key number <n> (as listed by 'ssh keys')",
      cmd_ssh},
+    {"holdover",
+     "\tholdover state and the temperature model of the crystal\n"
+     "reset\tforget the temperature model (e.g. after a hardware change)",
+     cmd_holdover},
     {"reboot", "\trestart the unit", cmd_reboot},
 };
 

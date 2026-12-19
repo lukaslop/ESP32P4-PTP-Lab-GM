@@ -723,6 +723,25 @@ static esp_err_t status_handler(httpd_req_t *req)
                 (long)ubx_tp_last_qerr_raw());
         }
         off = web_append(buf, BUF_SZ, off, "},");
+        xcheck_info_t xc;
+        xcheck_get(&xc);
+        if (xc.valid)
+            off = web_append(buf, BUF_SZ, off,
+                "\"xcheck\":{\"peer\":\"%02X%02X%02X.%02X%02X.%02X%02X%02X\",\"offset_ns\":%lld,\"delay_ns\":%lld,"
+                "\"mean_ns\":%.1f,\"sd_ns\":%.1f,\"n\":%d,\"results\":%" PRIu32 ",\"age_s\":%lld},",
+                xc.peer[0], xc.peer[1], xc.peer[2], xc.peer[3], xc.peer[4], xc.peer[5], xc.peer[6], xc.peer[7],
+                (long long)xc.offset_ns, (long long)xc.delay_ns, xc.mean_ns, xc.sd_ns, xc.n, xc.results,
+                (long long)((esp_timer_get_time() / 1000 - xc.updated_ms) / 1000));
+        else
+            off = web_append(buf, BUF_SZ, off, "\"xcheck\":null,");
+        hm_info_t hm;
+        hm_get(&hm);
+        off = web_append(buf, BUF_SZ, off,
+            "\"holdover_model\":{\"enabled\":%s,\"bins\":%d,\"t_min_c\":%.0f,\"t_max_c\":%.0f,"
+            "\"slope_ppb_per_c\":%.3f,\"temp_c\":%.1f,\"samples\":%" PRIu32 "},",
+            CFG_I(HOLD_TEMPCOMP) ? "true" : "false", hm.bins, isfinite(hm.t_min) ? hm.t_min : -999.0,
+            isfinite(hm.t_max) ? hm.t_max : -999.0, isfinite(hm.slope_ppb_c) ? hm.slope_ppb_c : 0.0,
+            isfinite(hm.temp_c) ? hm.temp_c : -999.0, hm.samples);
         gnss_integrity_t gi;
         gnss_integrity_get(&gi);
         static const char *const ap[] = {"off", "on", "unknown"};
@@ -1454,6 +1473,16 @@ static esp_err_t ssh_keys_post_handler(httpd_req_t *req)
     if (e != ESP_OK)
         return settings_json_error(req, "400 Bad Request", err);
     return settings_send_json(req, cli_ssh_json, NULL);
+}
+
+static httpd_handle_t g_web_server = NULL; /* set by app_main */
+
+/* OTA health check (ota_handler.h): what "the new firmware works" means */
+static bool ota_healthy(void)
+{
+    esp_netif_ip_info_t ii = {0};
+    return atomic_load(&g_link_up) && g_eth_netif && esp_netif_get_ip_info(g_eth_netif, &ii) == ESP_OK &&
+           ii.ip.addr != 0 && atomic_load(&g_phc_ready) && g_web_server != NULL;
 }
 
 static esp_err_t reboot_handler(httpd_req_t *req)

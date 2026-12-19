@@ -167,7 +167,7 @@ static void print_usage(cli_session_t *s, const cli_cmd_t *c)
 }
 
 /* Overview order; commands not listed here follow at the end. */
-static const char *const k_help_order[] = {"status", "gnss", "ptp", "net", "sys", "config", "ssh",
+static const char *const k_help_order[] = {"status", "gnss", "ptp", "holdover", "net", "sys", "config", "ssh",
                                            "log",    "reboot", "help", "exit"};
 
 static bool help_listed(const char *name)

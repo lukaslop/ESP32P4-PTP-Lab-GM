@@ -3,6 +3,7 @@ idf_component_register(
         "main.c"
         "settings.c"
         "gnss_module.c"
+        "holdover_model.c"
         "ubx_timing.c"
         "lg290p_timing.c"
         "allystar_timing.c"

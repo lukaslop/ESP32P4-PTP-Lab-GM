@@ -17,24 +17,9 @@
 #include "esp_http_server.h"
 #include "esp_system.h"
 #include "esp_heap_caps.h"
-#include "driver/temperature_sensor.h"
 
-/* ── chip temperature sensor (installed once, lazily) ── */
-static temperature_sensor_handle_t g_tsens = NULL;
-static bool g_tsens_tried = false;
-
-static bool metrics_chip_temp(float *out)
-{
-    if (!g_tsens_tried)
-    {
-        g_tsens_tried = true;
-        temperature_sensor_config_t cfg = TEMPERATURE_SENSOR_CONFIG_DEFAULT(-10, 80);
-        if (temperature_sensor_install(&cfg, &g_tsens) != ESP_OK ||
-            temperature_sensor_enable(g_tsens) != ESP_OK)
-            g_tsens = NULL;
-    }
-    return g_tsens && temperature_sensor_get_celsius(g_tsens, out) == ESP_OK;
-}
+/* chip temperature: holdover_model.c owns the sensor */
+static bool metrics_chip_temp(float *out) { return hm_temp(out); }
 
 /* ── chunked writer ── */
 typedef struct
@@ -246,6 +231,17 @@ static esp_err_t metrics_handler(httpd_req_t *req)
          g_pps_bracket_var_ns2 >= 0 ? sqrt((double)g_pps_bracket_var_ns2) : NAN);
     mw_g(w, "ptpgm_pps_hw_capture_fallbacks_total", "counter", "PPS edges without a valid hardware capture.", g_pps_hw_fallbacks);
     mw_g(w, "ptpgm_gnss_seconds_agree", "gauge", "Receiver second and PHC second agree.", g_seconds_agree ? 1 : 0);
+    {
+        xcheck_info_t xc;
+        xcheck_get(&xc);
+        if (xc.valid)
+        {
+            mw_g(w, "ptpgm_xcheck_offset_nanoseconds", "gauge",
+                 "This clock minus the active grandmaster it is passive to (cross-check).", (double)xc.offset_ns);
+            mw_g(w, "ptpgm_xcheck_path_delay_nanoseconds", "gauge", "Path delay to that grandmaster.",
+                 (double)xc.delay_ns);
+        }
+    }
     {
         gnss_integrity_t gi;
         gnss_integrity_get(&gi);

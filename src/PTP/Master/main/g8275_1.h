@@ -162,7 +162,7 @@ static void g1_send_delay_resp(const g1_dreq_job_t *job)
     ptp_delay_resp_msg_t resp = {0};
     g1_header(&resp.hdr, PTP_MSG_DELAY_RESP, sizeof(resp), job->req_seq, 0, G1_LOG_DELAY_REQ, 0x03);
     resp.hdr.correction_field = job->req_correction;
-    encode_ptp_timestamp(&resp.receive_timestamp, &job->rx_hw_ts);
+    encode_rx_wire_ts(&resp.receive_timestamp, &job->rx_hw_ts);
     resp.requesting_port_id = job->req_port_id;
     if (l2tap_send_ptp_to(G1_MCAST_MAC, &resp, sizeof(resp), NULL) > 0)
         atomic_fetch_add(&g1_dresp_tx, 1);
@@ -189,7 +189,7 @@ static void g1_send_sync(void)
     }
     ptp_sync_msg_t fu = {0};
     g1_header(&fu.hdr, PTP_MSG_FOLLOW_UP, sizeof(fu), seq, 0, G1_LOG_SYNC, 0x02);
-    encode_ptp_timestamp(&fu.origin_timestamp, &t1);
+    encode_tx_wire_ts(&fu.origin_timestamp, &t1);
     if (l2tap_send_ptp_to(G1_MCAST_MAC, &fu, sizeof(fu), NULL) <= 0)
         atomic_fetch_add(&g1_tx_errors, 1);
     atomic_fetch_add(&g1_sync_tx, 1);

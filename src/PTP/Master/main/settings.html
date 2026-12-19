@@ -115,7 +115,7 @@
 
 <script>
 "use strict";
-const GROUPS = { network:"Network", time:"Time", ptp:"PTP", display:"Display", pins:"GPIO pins", gnss:"GNSS receiver", system:"System", security:"Security" };
+const GROUPS = { network:"Network", time:"Time", ptp:"PTP", display:"Display", pins:"GPIO pins", gnss:"GNSS receiver", calibration:"Calibration", system:"System", security:"Security" };
 /* POSIX TZ strings for common zones (the device has no zone database). */
 const ZONES = [
   ["UTC", "UTC0"],
@@ -284,6 +284,12 @@ function refreshVisibility() {
     "ptp.g8275_2_domain": val("ptp.g8275_2"),
     "display.controller": val("display.enable"),
     "display.cycle_s": val("display.enable"),
+    "pps_out.freq": val("pin.pps_out") !== null,
+    "gnss.fixed_ecef": val("gnss.position") !== "survey" && val("gnss.position") !== "none",
+    "gnss.survey_min_s": val("gnss.position") !== "fixed" && val("gnss.position") !== "none",
+    "gnss.survey_acc_cm": val("gnss.position") !== "fixed" && val("gnss.position") !== "none",
+    "gnss.pos_tolerance_m": val("gnss.integrity") !== "off",
+    "gnss.step_hold_s": val("gnss.integrity") === "holdover",
   };
   for (const k in vis) {
     const r = document.querySelector(`.row[data-key="${CSS.escape(k)}"]`);

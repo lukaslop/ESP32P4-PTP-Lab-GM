@@ -69,3 +69,5 @@ CONFIG_GPTIMER_CTRL_FUNC_IN_IRAM=y
 CONFIG_ESP_WOLFSSL_NO_STACK_SIZE_BUILD_WARNING=y
 # ML-KEM for the post-quantum SSH key exchange mlkem768x25519-sha256
 CONFIG_ESP_WOLFSSL_ENABLE_MLKEM=y
+# OTA: new firmware must confirm itself (ota_handler.h), else the previous one runs again
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y

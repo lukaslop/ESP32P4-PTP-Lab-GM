@@ -489,7 +489,7 @@ static void g2_handle_delay_req(uint32_t ip, const uint8_t *m, size_t len)
     ptp_delay_resp_msg_t resp;
     g2_header(&resp.hdr, PTP_MSG_DELAY_RESP, sizeof(resp), seq, 0, lg, 0x03);
     memcpy(&resp.hdr.correction_field, m + 8, 8); /* echo correctionField */
-    encode_ptp_timestamp(&resp.receive_timestamp, &rx);
+    encode_rx_wire_ts(&resp.receive_timestamp, &rx);
     memcpy(&resp.requesting_port_id, m + 20, 10);
     if (g2_send(ip, G2_PORT_GENERAL, &resp, sizeof(resp), NULL) > 0)
     {
@@ -544,7 +544,7 @@ static bool g2_send_sync(uint32_t ip, uint16_t seq, int8_t lg)
     }
     ptp_sync_msg_t fu = {0};
     g2_header(&fu.hdr, PTP_MSG_FOLLOW_UP, sizeof(fu), seq, 0, lg, 0x02);
-    encode_ptp_timestamp(&fu.origin_timestamp, &t1);
+    encode_tx_wire_ts(&fu.origin_timestamp, &t1);
     g2_send(ip, G2_PORT_GENERAL, &fu, sizeof(fu), NULL);
     g2_sync_tx++;
     return true;

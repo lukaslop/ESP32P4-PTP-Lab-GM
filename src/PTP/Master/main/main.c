@@ -129,6 +129,7 @@
 #include "settings.h"     /* runtime configuration (NVS), CFG_I / CFG_S */
 #include "cli.h"          /* command line (cli.c, cli_cmds.h, cli_ssh.c) */
 #include "cli_ssh.h"      /* SSH keys for the web settings page */
+#include "holdover_model.h" /* temperature model for holdover */
 #include "mac_hostname.h" /* deterministic MAC -> hostname (components/mac_hostname) */
 
 /* ═════════════════════════════════════════════════════════════════════════
@@ -754,6 +755,24 @@ static inline esp_err_t phc_ioctl(phc_cmd_t cmd, void *arg)
              * PTP message classification (see g8275_1.h). */
             if (err == ESP_OK && CFG_I(PTP_G1_EN))
                 EMAC_PTP.timestamp_ctrl.en_ts4all = 1;
+            /* PPS output from the PTP clock (pin.pps_out, pps_out.freq) */
+            if (err == ESP_OK && CFG_I(PIN_PPS_OUT) >= 0)
+            {
+                /* the pin once (the EMAC reserves it); the frequency after every
+                 * enable, which resets the PTP registers */
+                static bool pps_pin_done = false;
+                int fi = CFG_I(PPS_OUT_FREQ);
+                esp_err_t pe = ESP_OK;
+                if (!pps_pin_done)
+                {
+                    pe = esp_eth_mac_set_pps_out_gpio(g_eth_mac, CFG_I(PIN_PPS_OUT));
+                    pps_pin_done = (pe == ESP_OK);
+                }
+                if (pe == ESP_OK)
+                    pe = esp_eth_mac_set_pps_out_freq(g_eth_mac, fi == 0 ? 0 : (1u << fi));
+                if (pe != ESP_OK)
+                    ESP_LOGE(TAG, "PPS output on GPIO%d: %s", (int)CFG_I(PIN_PPS_OUT), esp_err_to_name(pe));
+            }
             return err;
         }
         return esp_eth_mac_ptp_disable(g_eth_mac);
@@ -1526,6 +1545,35 @@ static IRAM_ATTR void emac_get_time(struct timespec *ts)
     ts->tv_nsec = t2.nanoseconds;
 }
 
+/* Calibration (settings cal.ptp_tx_ns / cal.ptp_rx_ns): the MAC timestamps
+ * frames at the MII; on the wire a transmitted frame leaves later and a
+ * received one arrived earlier, by the PHY latencies. */
+static void encode_ptp_timestamp(ptp_timestamp_t *dst, const struct timespec *src);
+static void ts_shift(struct timespec *t, int64_t ns)
+{
+    int64_t n = (int64_t)t->tv_nsec + ns;
+    t->tv_sec += n / 1000000000LL;
+    n %= 1000000000LL;
+    if (n < 0)
+    {
+        n += 1000000000LL;
+        t->tv_sec--;
+    }
+    t->tv_nsec = (long)n;
+}
+static void encode_tx_wire_ts(ptp_timestamp_t *dst, const struct timespec *mac_ts)
+{
+    struct timespec t = *mac_ts;
+    ts_shift(&t, CFG_I(CAL_PTP_TX));
+    encode_ptp_timestamp(dst, &t);
+}
+static void encode_rx_wire_ts(ptp_timestamp_t *dst, const struct timespec *mac_ts)
+{
+    struct timespec t = *mac_ts;
+    ts_shift(&t, -(int64_t)CFG_I(CAL_PTP_RX));
+    encode_ptp_timestamp(dst, &t);
+}
+
 static void encode_ptp_timestamp(ptp_timestamp_t *dst, const struct timespec *src)
 {
     uint64_t sec = (uint64_t)src->tv_sec;
@@ -2046,7 +2094,7 @@ static void delay_resp_task(void *arg)
          * memset it to 0 just above — set it after. */
         resp.hdr.correction_field = job.req_correction;
 
-        encode_ptp_timestamp(&resp.receive_timestamp, &job.rx_hw_ts);
+        encode_rx_wire_ts(&resp.receive_timestamp, &job.rx_hw_ts);
         resp.requesting_port_id = job.req_port_id;
 
         int ret = l2tap_send_ptp(&resp, sizeof(resp), NULL);
@@ -2098,7 +2146,7 @@ static void send_sync_and_followup(void)
     ptp_sync_msg_t fu = {0};
     build_ptp_header(&fu.hdr, PTP_MSG_FOLLOW_UP, sizeof(ptp_sync_msg_t),
                      seq, 0, 0, 0x02);
-    encode_ptp_timestamp(&fu.origin_timestamp, &t1);
+    encode_tx_wire_ts(&fu.origin_timestamp, &t1);
     l2tap_send_ptp(&fu, sizeof(fu), NULL);
 }
 
@@ -3429,6 +3477,23 @@ static inline bool servo_phc_ioctl(phc_cmd_t cmd, void *arg)
     return true;
 }
 
+/* Frequency to hold in holdover: the learned crystal correction, plus the
+ * temperature model's prediction for the change since holdover entry
+ * (setting holdover.temp_comp). */
+static float s_hold_tref = NAN;
+static double holdover_ppb(void)
+{
+    double hold = -(SERVO_KI_SLOW * g_integral);
+    float t;
+    if (CFG_I(HOLD_TEMPCOMP) && isfinite(s_hold_tref) && hm_temp(&t))
+        hold += hm_comp_ppb(s_hold_tref, t);
+    if (hold > SERVO_FREQ_LIMIT_PPB)
+        hold = SERVO_FREQ_LIMIT_PPB;
+    if (hold < -SERVO_FREQ_LIMIT_PPB)
+        hold = -SERVO_FREQ_LIMIT_PPB;
+    return hold;
+}
+
 static void servo_task(void *arg)
 {
     /* Wait for the timing core to be ready: EMAC driver started, PHC running,
@@ -3545,6 +3610,9 @@ static void servo_task(void *arg)
 
         if (g_holdover && !prev_holdover)
         {
+            /* temperature reference for the temperature-compensated holdover */
+            float t_entry;
+            s_hold_tref = hm_temp(&t_entry) ? t_entry : NAN;
             /* Before the first GNSS lock there is nothing to hold over — the PHC
              * has never held real time. Show ACQUIRING (link up, waiting for
              * GNSS), not HOLDOVER, so the LED's "degrading" heartbeat doesn't
@@ -3567,6 +3635,23 @@ static void servo_task(void *arg)
             g_lock_acquired_ms = 0;
             realign_pending = false;
             realign_slew_left = 0;
+        }
+
+        /* Temperature model (holdover_model.c): learn while locked and settled,
+         * correct the held frequency for the temperature change in holdover
+         * (every loop, also when no PPS arrives at all). */
+        hm_learn(-(SERVO_KI_SLOW * g_integral),
+                 state == SERVO_LOCKED && !g_holdover && g_phase_converged && g_settled_after_holdover);
+        if (g_holdover && g_ever_locked && HOLDOVER_FREEZE_FREQ)
+        {
+            double hold = holdover_ppb();
+            if (fabs(hold - g_freq_ppb) >= 0.2)
+            {
+                g_freq_ppb = hold;
+                int32_t adj_t = (int32_t)lround(hold);
+                if (servo_phc_ioctl(PHC_CMD_ADJ_PPB, &adj_t))
+                    atomic_store(&g_freq_ppb_hw, adj_t);
+            }
         }
 
         if (!g_holdover && prev_holdover)
@@ -3957,16 +4042,16 @@ static void servo_task(void *arg)
                 continue; /* garbage PHC capture (see pps_task) */
             int64_t raw_offset = (int64_t)pps - (((int64_t)pps + 500000000LL) / 1000000000LL) * 1000000000LL;
             raw_offset = qerr_apply(pps, raw_offset); /* PPS sawtooth correction (u-blox) */
+            /* Calibration: the PPS edge arrives late by the antenna cable
+             * delay and the PPS path to the capture (cal.*), so the true
+             * second was that much before the captured edge. */
+            raw_offset -= (int64_t)CFG_I(CAL_CABLE) + CFG_I(CAL_PPS_IN);
 
 #define HARD_REJECT_NS 100000LL /* 100 µs */
 #if HOLDOVER_FREEZE_FREQ
             if (g_holdover)
             {
-                double hold_ppb = -(SERVO_KI_SLOW * g_integral);
-                if (hold_ppb > SERVO_FREQ_LIMIT_PPB)
-                    hold_ppb = SERVO_FREQ_LIMIT_PPB;
-                if (hold_ppb < -SERVO_FREQ_LIMIT_PPB)
-                    hold_ppb = -SERVO_FREQ_LIMIT_PPB;
+                double hold_ppb = holdover_ppb();
                 if (g_freq_ppb != hold_ppb)
                 {
                     g_freq_ppb = hold_ppb;
@@ -4660,6 +4745,8 @@ static void bmca_timeout_check(void)
 /* G.8275.1 port (g8275_1.h, included before app_main) */
 static void g1_rx(const uint8_t *eth_frame, size_t eth_len, const struct timespec *hw_ts);
 
+#include "xcheck.h" /* cross-check against another grandmaster (passive role) */
+
 static void ptp_rx_task(void *arg)
 {
     /* Wait for L2TAP to be ready (set by timing_core_bringup at init, before
@@ -4798,6 +4885,13 @@ static void ptp_rx_task(void *arg)
             handle_announce(eth_frame + 14, eth_len - 14);
             break;
 
+        case PTP_MSG_SYNC:
+        case PTP_MSG_FOLLOW_UP:
+        case PTP_MSG_DELAY_RESP:
+            /* from the active master while we are passive: cross-check */
+            xcheck_rx(msg_type, eth_frame + 14, eth_len - 14, &hw_ts);
+            break;
+
         default:
             break;
         }
@@ -4835,6 +4929,8 @@ static void ptp_tx_task(void *arg)
                 announce_div = 0;
             }
         }
+        else if (atomic_load(&g_link_up) && atomic_load(&g_l2tap_ready))
+            xcheck_tick(); /* passive: measure the active master */
 
         vTaskDelayUntil(&wake, pdMS_TO_TICKS(PTP_SYNC_INTERVAL_MS));
         // ESP_LOGW("PTP_TX_TASK", "PTP TX task is working");
@@ -7043,6 +7139,7 @@ void app_main(void)
     cli_log_capture_start(); /* log lines also into RAM for 'log show/follow' */
     settings_init();
     settings_boot_button_check();
+    hm_init(); /* temperature model for holdover (NVS), temperature sensor */
     cli_apply_log_level(); /* log.level, default error: a quiet console */
     settings_set_live_callback(settings_live_changed);
     settings_live_changed(CFG_TIME_TZ);
@@ -7286,7 +7383,8 @@ void app_main(void)
     cli_cmds_register();
     cli_ssh_start();
 
-    web_server_start();
+    g_web_server = web_server_start();
+    ota_health_start(); /* new firmware: confirm once healthy, else roll back (ota_handler.h) */
     settings_net_guard_start(); /* roll back untested network settings if nobody reaches us */
 
     /* Serial console last: every command is registered by now */
