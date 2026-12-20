@@ -18,6 +18,26 @@ G.8275.1 / G.8275.2 and IEEE 802.1AS (gPTP / AVB) ports.
 > its output against a reference you trust before relying on it, and expect
 > bugs.
 
+## Download
+
+Firmware built by GitHub Actions from the latest commit on `main` (untested
+development builds, see the warning above):
+
+| File | Use |
+|---|---|
+| [PTP_Master-full.bin](https://github.com/lukas2511/GNSSTimeServer/releases/download/latest-build/PTP_Master-full.bin) | first flash over USB: `esptool --chip esp32p4 write_flash 0x0 PTP_Master-full.bin` |
+| [PTP_Master-ota.bin](https://github.com/lukas2511/GNSSTimeServer/releases/download/latest-build/PTP_Master-ota.bin) | update of a running unit via the web UI (`/ota`) |
+| [SHA256SUMS](https://github.com/lukas2511/GNSSTimeServer/releases/download/latest-build/SHA256SUMS) | checksums |
+
+Build details and older versions: [releases](https://github.com/lukas2511/GNSSTimeServer/releases).
+Published versions carry the same file names, so
+`https://github.com/lukas2511/GNSSTimeServer/releases/latest/download/PTP_Master-ota.bin`
+always points to the newest release.
+
+These builds have no factory admin password: set one (`auth.password`) on
+`/settings` or on the serial console right after the first start. Until then,
+anyone on the network can.
+
 ## Origin
 
 This is a fork of [Montecri/GNSSTimeServer](https://github.com/Montecri/GNSSTimeServer)

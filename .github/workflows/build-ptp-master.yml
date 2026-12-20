@@ -1,27 +1,39 @@
 name: Firmware build / release
 
+# Builds the firmware and publishes it with fixed file names, so the README
+# can link to it directly:
+#   - every push to main (and manual runs on main): rolling pre-release
+#     "latest-build"
+#     https://github.com/<owner>/<repo>/releases/download/latest-build/<file>
+#   - every published release (tag v*): attached to that release
+#     https://github.com/<owner>/<repo>/releases/latest/download/<file>
+# Files: PTP_Master-full.bin (first flash over USB, offset 0x0),
+#        PTP_Master-ota.bin  (update via the web UI / OTA), SHA256SUMS
+
 on:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md', 'LICENSE']
   release:
     types: [published]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
+concurrency:
+  group: firmware-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.event.release.tag_name, 'v')
+    if: github.event_name != 'release' || startsWith(github.event.release.tag_name, 'v')
     runs-on: ubuntu-latest
 
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
-
-      - name: Extract build version
-        id: ver
-        run: |
-          # Release tag (e.g. 'v1.1.0'); for manual dispatch the branch name
-          VERSION="${GITHUB_REF_NAME}"
-          echo "version=$VERSION" >> $GITHUB_OUTPUT
-          echo "Building with version: $VERSION"
 
       - name: ESP-IDF build + merge
         uses: espressif/esp-idf-ci-action@v1
@@ -30,41 +42,52 @@ jobs:
           target: esp32p4
           path: '.'
           # no password.txt in CI: the factory admin password is unset and is
-          # set on the settings page at first start
+          # set on the settings page / serial console at first start
           command: 'idf.py build && idf.py merge-bin -o firmware-merged.bin'
 
       - name: Collect firmware binaries
-        env:
-          V: ${{ steps.ver.outputs.version }}
         run: |
           mkdir -p artifacts
-          BUILD=build
-
-          # Merged image — for first-time flashing (offset 0x0)
-          cp "$BUILD/firmware-merged.bin" \
-             "artifacts/PTP_Master-$V-full.bin"
-
-          # App-only binary — for OTA updates
-          for f in "$BUILD"/*.bin; do
-            [ -f "$f" ] || continue
-            case "$(basename "$f")" in
-              firmware-merged.bin|ota_data_initial.bin) continue ;;
-            esac
-            cp "$f" "artifacts/PTP_Master-$V-ota.bin"
-          done
-
+          cp build/firmware-merged.bin artifacts/PTP_Master-full.bin
+          cp build/PTP_Master.bin artifacts/PTP_Master-ota.bin
+          (cd artifacts && sha256sum *.bin > SHA256SUMS)
           ls -la artifacts/
 
-      - name: Archive production artifacts
+      - name: Archive artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: firmware-ptp-master
-          path: artifacts/*.bin
+          name: firmware
+          path: artifacts/*
 
-      - name: Attach to release
+      - name: Attach to the release
         if: github.event_name == 'release'
-        uses: softprops/action-gh-release@v2
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          files: artifacts/*.bin
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ github.event.release.tag_name }}" artifacts/* --clobber -R "${{ github.repository }}"
+
+      - name: Update the rolling "latest-build" pre-release
+        if: github.event_name != 'release' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -e
+          SHORT=$(git rev-parse --short HEAD)
+          NOTES="Automatic build of main at ${SHORT} ($(date -u '+%Y-%m-%d %H:%M UTC')).
+
+          Untested development build.
+          - PTP_Master-full.bin: first flash over USB at offset 0x0
+            (esptool --chip esp32p4 write_flash 0x0 PTP_Master-full.bin)
+          - PTP_Master-ota.bin: update via the web UI (/ota)
+
+          Built without a factory admin password: set auth.password on /settings
+          or on the serial console right after the first start."
+          # move the tag to this commit
+          git tag -f latest-build
+          git push -f origin refs/tags/latest-build
+          if gh release view latest-build -R "$REPO" >/dev/null 2>&1; then
+            gh release edit latest-build -R "$REPO" --prerelease --title "Latest build (main @ ${SHORT})" --notes "$NOTES"
+          else
+            gh release create latest-build -R "$REPO" --prerelease --title "Latest build (main @ ${SHORT})" --notes "$NOTES"
+          fi
+          gh release upload latest-build artifacts/* --clobber -R "$REPO"
