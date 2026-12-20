@@ -96,6 +96,14 @@ typedef enum
       "non-forwardable|forwardable", SF_REBOOT, "ptp", "G.8275.1 destination MAC",                                \
       "non-forwardable: 01-80-C2-00-00-0E (boundary clocks). forwardable: 01-1B-19-00-00-00 (also crosses "       \
       "transparent clocks and ordinary switches).")                                                               \
+    X(PTP_GPTP_EN, "ptp.gptp", "p_gp", ST_BOOL, 0, NULL, 0, 1, NULL, SF_REBOOT, "ptp", "gPTP / AVB (IEEE 802.1AS)",    \
+      "802.1AS grandmaster port for AVB / TSN / Milan devices: Layer 2 (01-80-C2-00-00-0E), peer delay, "          \
+      "domain 0. Needs 802.1AS-capable neighbours (AVB switch or a directly connected device). Uses "             \
+      "ptp.priority1/2.")                                                                                          \
+    X(PTP_GPTP_DMAX, "ptp.gptp_delay_max_ns", "p_gpdm", ST_INT, 800, NULL, 10, 100000, NULL, 0, "ptp",            \
+      "gPTP max. link delay (ns)",                                                                                 \
+      "neighborPropDelayThresh: above it the link is not used (802.1AS default 800 ns; longer for media "         \
+      "converters or long fibre).")                                                                                \
     X(PTP_G2_EN, "ptp.g8275_2", "p_g2", ST_BOOL, SETTINGS_DEF_G2_EN, NULL, 0, 1, NULL, SF_REBOOT, "ptp",           \
       "G.8275.2 (UDP unicast)", "ITU-T G.8275.2 master port (UDP/IPv4, unicast negotiation).")                    \
     X(PTP_G2_DOMAIN, "ptp.g8275_2_domain", "p_g2d", ST_INT, SETTINGS_DEF_G2_DOMAIN, NULL, 44, 63, NULL, SF_REBOOT, \

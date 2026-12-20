@@ -122,6 +122,15 @@ PHY address 1, 50 MHz RMII clock in on GPIO50.
   the same interface. Meant for a directly attached G.8275.1 boundary clock,
   e.g. MikroTik CRS: `/system ptp add name=ptp1 profile=g8275.1` and
   `/system ptp port add ptp=ptp1 interface=<port to the ESP32>` plus the client ports.
+- IEEE 802.1AS / gPTP grandmaster port for AVB, TSN and Milan devices
+  (`main/gptp.h`, setting `ptp.gptp`, off by default): Layer 2 to
+  01-80-C2-00-00-0E, majorSdoId 1, domain 0, peer-to-peer delay (answers
+  Pdelay_Req and measures the link itself), Sync 8/s with the Follow_Up
+  information TLV, Announce 1/s with path trace. Sync/Announce only while the
+  neighbour answers peer delay (asCapable) and no better grandmaster
+  (`ptp.priority1/2`) announces on the link. Needs 802.1AS-capable neighbours:
+  an AVB/TSN switch or a directly connected device; ordinary switches drop
+  these frames. Grandmaster only (never follows another clock).
 - Prometheus metrics at `GET /metrics` (`main/metrics.h`, prefix `ptpgm_`):
   servo/offset (incl. 5-minute rms/min/max), lock history, PPS capture, GNSS
   fix/DOP/per-satellite C/N0, PTP traffic and clients, NTP, heap, chip

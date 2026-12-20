@@ -72,6 +72,8 @@ static int cmd_status(cli_session_t *s, int argc, char **argv)
         cli_printf(s, " | G.8275.1 domain %d: %d peers", G1_DOMAIN, g1_active_peers());
     if (g2_running)
         cli_printf(s, " | G.8275.2 domain %d: %d clients", G2_DOMAIN, g2_active_clients());
+    if (gp_running)
+        cli_printf(s, " | gPTP %s", gp_as_capable ? (gp_role == GP_ROLE_PASSIVE ? "passive" : "master") : "not asCapable");
     cli_printf(s, "\nntp        %d clients, %" PRIu32 " requests\n", ntp_active_clients(), g_ntp_requests);
     if (settings_reboot_required())
         cli_printf(s, "note       saved settings are waiting for a reboot\n");
@@ -171,6 +173,31 @@ static int cmd_ptp(cli_session_t *s, int argc, char **argv)
                    atomic_load(&g1_tx_errors));
     else
         cli_printf(s, "G.8275.1   off\n");
+    if (gp_running)
+    {
+        cli_printf(s, "gPTP       802.1AS, %s\n", gp_role_name());
+        if (!gp_as_capable)
+            cli_printf(s, "           %s\n", gp_why);
+        if (gp_link_delay_ns >= 0 || gp_peer_ms)
+            cli_printf(s,
+                       "           neighbour %02x%02x%02x.%02x%02x.%02x%02x%02x port %u, link delay %ld ns, rate "
+                       "ratio %+.3f ppm\n",
+                       gp_peer_id[0], gp_peer_id[1], gp_peer_id[2], gp_peer_id[3], gp_peer_id[4], gp_peer_id[5],
+                       gp_peer_id[6], gp_peer_id[7], (unsigned)gp_peer_port, (long)gp_link_delay_ns,
+                       (gp_nrr - 1.0) * 1e6);
+        cli_printf(s,
+                   "           Pdelay_Req %" PRIu32 " sent / %" PRIu32 " answered, %" PRIu32 " lost; %" PRIu32
+                   " received / %" PRIu32 " answered; Sync %" PRIu32 ", Announce %" PRIu32 " sent\n",
+                   atomic_load(&gp_pdreq_tx), atomic_load(&gp_pdresp_rx), atomic_load(&gp_lost),
+                   atomic_load(&gp_pdreq_rx), atomic_load(&gp_pdresp_tx), atomic_load(&gp_sync_tx),
+                   atomic_load(&gp_ann_tx));
+        if (gp_role == GP_ROLE_PASSIVE)
+            cli_printf(s, "           better grandmaster %02x%02x%02x.%02x%02x.%02x%02x%02x\n", gp_foreign_gm[0],
+                       gp_foreign_gm[1], gp_foreign_gm[2], gp_foreign_gm[3], gp_foreign_gm[4], gp_foreign_gm[5],
+                       gp_foreign_gm[6], gp_foreign_gm[7]);
+    }
+    else
+        cli_printf(s, "gPTP       off (ptp.gptp)\n");
     if (g2_running)
         cli_printf(s,
                    "G.8275.2   domain %d, %d clients, %" PRIu32 " grants, %" PRIu32 " denials, %" PRIu32

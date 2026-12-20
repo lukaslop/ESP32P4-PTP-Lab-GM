@@ -4784,6 +4784,7 @@ static void bmca_timeout_check(void)
 
 /* G.8275.1 port (g8275_1.h, included before app_main) */
 static void g1_rx(const uint8_t *eth_frame, size_t eth_len, const struct timespec *hw_ts);
+static void gptp_rx(const uint8_t *eth_frame, size_t eth_len, const struct timespec *hw_ts);
 
 #include "xcheck.h" /* cross-check against another grandmaster (passive role) */
 
@@ -4885,6 +4886,14 @@ static void ptp_rx_task(void *arg)
          * Without this gate, a Delay_Req from a neighboring domain was
          * answered with a domain-0 response (cross-domain corruption), and
          * foreign-domain or v1 Announces fed our BMCA. */
+        /* majorSdoId 1 = IEEE 802.1AS (gPTP / AVB): only for the gPTP port,
+         * never for the default-profile BMCA on domain 0 */
+        if ((rx_hdr->msg_type_transport >> 4) == 1)
+        {
+            if (CFG_I(PTP_GPTP_EN))
+                gptp_rx(eth_frame, eth_len, &hw_ts);
+            goto timeout_check;
+        }
         /* G.8275.1 port runs in its own domain on the same interface */
         if (CFG_I(PTP_G1_EN) && (rx_hdr->version_ptp & 0x0F) == 2 &&
             rx_hdr->domain_number == CFG_I(PTP_G1_DOMAIN))
@@ -7150,6 +7159,7 @@ static void offset_hist_start(void)
 #include "ntp_server.h"
 #include "g8275_2.h"
 #include "g8275_1.h"
+#include "gptp.h"
 #include "metrics.h"
 #include "web_server.h"
 #include "cli_cmds.h" /* CLI commands on the timing core (serial console, SSH) */
@@ -7421,6 +7431,8 @@ void app_main(void)
         g8275_2_start();
     if (CFG_I(PTP_G1_EN))
         g8275_1_start();
+    if (CFG_I(PTP_GPTP_EN))
+        gptp_start();
 
     /* 1 Hz offset history for the web graph */
     offset_hist_start();

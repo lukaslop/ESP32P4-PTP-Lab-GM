@@ -354,6 +354,14 @@ static esp_err_t metrics_handler(httpd_req_t *req)
         }
     }
 
+    mw_g(w, "ptpgm_gptp_up", "gauge", "802.1AS (gPTP) port is running.", gp_running ? 1 : 0);
+    mw_g(w, "ptpgm_gptp_as_capable", "gauge", "802.1AS asCapable (neighbour answers peer delay).", gp_as_capable ? 1 : 0);
+    mw_g(w, "ptpgm_gptp_master", "gauge", "802.1AS port sends Sync (asCapable and no better grandmaster).",
+         gp_running && gp_as_capable && gp_role == GP_ROLE_MASTER ? 1 : 0);
+    mw_g(w, "ptpgm_gptp_link_delay_ns", "gauge", "802.1AS meanLinkDelay to the neighbour (-1 unknown).", gp_link_delay_ns);
+    mw_g(w, "ptpgm_gptp_sync_sent_total", "counter", "802.1AS Sync (+Follow_Up) sent.", atomic_load(&gp_sync_tx));
+    mw_g(w, "ptpgm_gptp_pdelay_lost_total", "counter", "802.1AS Pdelay_Req without a complete answer.", atomic_load(&gp_lost));
+    mw_g(w, "ptpgm_gptp_pdelay_answered_total", "counter", "802.1AS Pdelay_Req from the neighbour answered.", atomic_load(&gp_pdresp_tx));
     mw_g(w, "ptpgm_g8275_1_up", "gauge", "G.8275.1 port is running.", g1_running ? 1 : 0);
     mw_g(w, "ptpgm_g8275_1_peers_active", "gauge", "G.8275.1 peers that sent a Delay_Req in the last 30 s.", g1_active_peers());
     mw_g(w, "ptpgm_g8275_1_sync_sent_total", "counter", "G.8275.1 Sync (+Follow_Up) sent.", atomic_load(&g1_sync_tx));
