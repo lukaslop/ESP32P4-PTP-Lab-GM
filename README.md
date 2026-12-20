@@ -1,225 +1,111 @@
-# <p align="center">Stratum-1 GNSS Time Server Built From Scratch-GNSSTimeServer</p>
+# ESP32-P4 GNSS PTP Grandmaster
 
-<p align="center">
-  <!-- Row 1: live repo stats -->
-  <img src="https://img.shields.io/github/downloads/Montecri/GNSSTimeServer/total?cacheSeconds=3600" alt="Downloads" />
-  <img src="https://img.shields.io/github/license/Montecri/GNSSTimeServer?cacheSeconds=86400" alt="License" />
-  <img src="https://img.shields.io/github/stars/Montecri/GNSSTimeServer?style=flat&cacheSeconds=3600" alt="Stars" />
-  <img src="https://img.shields.io/github/last-commit/Montecri/GNSSTimeServer/main?cacheSeconds=3600" alt="Last Commit" />
-  <img src="https://img.shields.io/github/issues/Montecri/GNSSTimeServer?cacheSeconds=3600" alt="Issues" />
-</p>
-<p align="center">
-  <!-- Row 2: what the project IS -->
-  <img src="https://img.shields.io/badge/Platform-ESP32%20%7C%20ESP8266-E7352C?logo=espressif&logoColor=white" alt="Platform" />
-  <img src="https://img.shields.io/badge/Framework-Arduino-00979D?logo=arduino&logoColor=white" alt="Arduino" />
-  <img src="https://img.shields.io/badge/ESP--IDF-A52A2A?logo=espressif&logoColor=white" alt="ESP-IDF" />
-  <img src="https://img.shields.io/badge/PlatformIO-FF7F00?logo=platformio&logoColor=white" alt="PlatformIO" />
-  <img src="https://img.shields.io/badge/C%2B%2B-00599C?logo=cplusplus&logoColor=white" alt="C++" />
-  <img src="https://img.shields.io/badge/Protocols-NTP%20%7C%20PTP%20%7C%20RFC868-blue" alt="Protocols" />
-  <a href="https://hackaday.com/2021/07/25/portable-gps-time-server-powered-by-the-esp8266/"><img src="https://img.shields.io/badge/Featured-Hackaday-yellow?logo=hackaday&logoColor=black" alt="Hackaday" /></a>
-
-<p align="center">
-  <a href="https://github.com/Montecri/GNSSTimeServer/releases?q=ntp-rdate-">
-    <img src="https://img.shields.io/github/v/release/Montecri/GNSSTimeServer?filter=ntp-rdate-*&label=NTP%2FRDATE&color=00979D&cacheSeconds=300" alt="NTP/RDATE release" />
-  </a>
-  <a href="https://github.com/Montecri/GNSSTimeServer/releases?q=ptp-master-">
-    <img src="https://img.shields.io/github/v/release/Montecri/GNSSTimeServer?filter=ptp-master-*&label=PTP%20Master&color=A52A2A&cacheSeconds=300" alt="PTP Master release" />
-  </a>
-  <a href="https://github.com/Montecri/GNSSTimeServer/releases?q=ptp-slave-">
-    <img src="https://img.shields.io/github/v/release/Montecri/GNSSTimeServer?filter=ptp-slave-*&label=PTP%20Slave&color=A52A2A&cacheSeconds=300" alt="PTP Slave release" />
-  </a>
-</p>
-  
-</p>
-
-<p align="center">
-  <a href="https://github.com/Montecri/GNSSTimeServer/tree/main/src/PTP/README.md" target="_blank">
-    <img width="614" height="410" alt="image" src="https://github.com/user-attachments/assets/311b68d3-3a03-42a4-b5e9-1acb427a1085" />
-  </a>
-</p>
-
-<p align="center">
-  <strong>
-    <a href="https://github.com/Montecri/GNSSTimeServer/tree/main/src/PTP/README.md">
-      GNSS Time Server: The PTPv2 Edition
-    </a>
-  </strong>
-</p>
-
-<br>
-
-<p align="center"><a href="https://docs.google.com/forms/d/e/1FAIpQLSchZhBenU4u7z4XQDj6ZXXRinHSWwy8loy8uxbl7-j-GinHIg/viewform" target="_blank">
- <img src="https://github.com/Montecri/GNSSTimeServer/assets/38574378/809ed768-7c58-455c-b6e0-5b2a80768d20" alt="Answer Survey" width="64" border="10" />
- <b>Answer the survey: Crowdfunding for GNSS Time Server</b>
- </a></p>
-
-<br>
-
-<p align="center"><img src="https://github.com/Montecri/GPSTimeServer/assets/38574378/d716c6b1-41b5-4bbf-84f4-9e0a0178015a"></p>
-
-<p align="center"><img src="https://user-images.githubusercontent.com/38574378/117382664-69117f00-aeb5-11eb-818f-4dcee22dbfc9.gif"></p>
-
-## 📡 Ethernet/WiFi enabled, GNSS fed, NTP/RDATE/PTP server based on ESP8266/ESP32 and Arduino
-
-<br>
-
-🎖️ Featured by [Hackaday](https://hackaday.com/2021/07/25/portable-gps-time-server-powered-by-the-esp8266/)
-
-🎖️ Selected for and presented at [Maker Faire Rome 2023](https://makerfairerome.eu/en/exhibitors/?edition=2023&exhibit=2320015)
-
-🎖️ Selected for and presented at [Maker Faire Curitiba 2026](https://www.makerfairecuritiba.com.br/)
-
-<br>
-
-## 📸 Maker Faire Rome 2023 Pictures
-<br>
-
-| ![](https://github.com/Montecri/GNSSTimeServer/assets/38574378/cf637804-379b-4be5-a07c-af3a5c1b1594) | ![](https://github.com/Montecri/GNSSTimeServer/assets/38574378/15a92624-6bb0-4295-8136-cc96383b7a8e) | ![](https://github.com/Montecri/GNSSTimeServer/assets/38574378/aa2b6793-e962-4c3c-a030-2f1ec7a8b674) | ![](https://github.com/Montecri/GNSSTimeServer/assets/38574378/a8cd090b-6194-4743-b599-550733dec994) |
-|:-:|:-:|:-:|:-:|
-| ![](https://github.com/Montecri/GNSSTimeServer/assets/38574378/01feef2b-c633-4772-a5c4-3793b329c892) | ![](https://github.com/Montecri/GNSSTimeServer/assets/38574378/14ac566d-7bf5-45a2-b738-d5385055b6c0) | ![](https://github.com/Montecri/GNSSTimeServer/assets/38574378/b276ff4f-4693-44f6-b029-f039b6e47ddb) | ![](https://github.com/Montecri/GNSSTimeServer/assets/38574378/bdfbd950-70f2-4502-bd30-96b4f68b698f) |
-| ![](https://github.com/Montecri/GNSSTimeServer/assets/38574378/b9e6e230-84fd-47c0-8ac4-6cf30a84ad60) | ![](https://github.com/Montecri/GNSSTimeServer/assets/38574378/6d063f39-0830-4490-84ee-cd4b61f92f69) | ![](https://github.com/Montecri/GNSSTimeServer/assets/38574378/18027361-5f55-4952-b628-d976d45dc76d) | ![](https://github.com/Montecri/GNSSTimeServer/assets/38574378/2cb836a8-a7ee-40b2-89f4-06099c17db42) |
-
-
-<p align="center">
-
-<br>
-
-[!["Buy Me A Coffee"](https://www.buymeacoffee.com/assets/img/custom_images/orange_img.png)](https://www.buymeacoffee.com/cristmon)
-
-<br>
-
-</p>
-
----
-
-## ✨ Functionalities
-
-- **Internal real-time clock (RTC)** with an integrated temperature-compensated crystal oscillator (TCXO), synched from Global Navigation Satellite System (GNSS) satellites constellation (GPS, BeiDou, GLONASS and Galileo; backed by CR2032 battery)
-- **Real-time operating system (RTOS) multi-tasking** (when used with ESP32); core tasks (GNSS synching, Clock updating, processing NTP/RFC868 requests) running with a higher priority than common tasks (display update, PPS led blinking, web page serving)
-- **Rich dashboard** with information about MCU, RTC, GNSS, WiFi (uptime, free heap, minimum heap, temperature, version, IP, mac address, network name, network type, signal strength, timestamp, lat, long, lock status, sats, precision, etc)
-- **Highly optimized web page** (minimalist single HTML with no external dependency, embedded graphics (as base64 encoded strings, including favicon), embedded script and layout, gzip-compressed - Python conversion/compression script supplied), requiring a password for critical functions. Only 32 Kb in size total, further reduced to ~20Kb through GZip compression. All modern browsers support gzipped pages, the compression takes place before firmware compiling, so no computing cycle is wasted by the device
-  - Data separated from layout, once the page is loaded, data will be updated every 5 seconds from a lightweight JSON string, no full page reloads are needed
-- **Over-The-Air (OTA)** Web Based firmware upgrade
-- **Dual voltage powered**
-- **Backup battery** for the whole unit (18650)
-- **NTP and RDATE (RFC868)** protocols supported
-- **WiFi functionality** as a client or access point
-- **10/100 Mbps Ethernet support** (W5500 hardwired TCP/IP embedded Ethernet controller)
-- **Syslog logging**
-- **Configuration webpage** for WiFi and Syslog, saving to persistent storage (LittleFS)
-- **Informative display** with a timestamp, satellites in view, accuracy, WiFi server, IP address
-- **Dual function button**, short press switch information on display, long press toggles WiFi
-- **Status at a glance**, with dedicated 5mm LEDs for GPS lock, PPS signal, and WiFi status, as well as visible internal leds for charging and GPS module statuses
-  - Yellow LED will be on or off to indicate respective WiFi status
-  - Green LED will blink/pulsate at different rates to indicate a lock is being acquired and stay steady green when locked
-  - Red LED will blink once a second once the lock is acquired, in sync with the PPS signal
-- **Diagnostics messages on boot**
-  - When turned on, the OLED will first display the reason for the last shutdown (if it was rebooted by the MCU itself due to a power oscillation or other reason or if it was a user-triggered shutdown) and proceed displaying the startup status of each module, so if it gets stuck on boot you can know which module is hanging and troubleshoot faster.
-
-> [!NOTE]
-> Please note that some functionalities are available only on ESP32, due to either ESP8266 limitation or the functionality not being backported yet.
-
----
-
-## 🧰 Parts list
-
-- Amica NodeMCU (ESP8266 / ESP-12) **or** ESP32Duino (ESP32-WROOM-32)
-- DS3231 RTC
-- **GNSS module. Tested with:** Neo-6m V2 · ATGM336H · ZKMICRO AT6558D · TOPGNSS Allystar TAU1201
-- 1.3" SH1106 OLED Display
-- **For mains powered:** Hi-Link 5V/3W · Mini-360 DC-DC Buck converter · TP4056 Module · 18650 battery holder · 0.5A/230v fuse · 10D561K varistor
-- **For power adapter powered:** 18650 battery shield · 5.5mm x 2.1 mm or any other suitable socket
-- **For the ethernet-enabled version:** WIZNet W5500 module
-- Resistors (150, 100, and 150 Ohms respectively for above LEDs)
-- Switch key and momentary push button
-
-<p align="center"><b>New dashboard screenshot:</b></p>
-<p align="center"><img src="https://github.com/Montecri/GNSSTimeServer/assets/38574378/c2b418d3-9c57-4498-8c56-a7258ae198d4" width=60%></p>
-
-<p align="center"><b>And the new 3D printable case:</b></p>
-<p align="center"><img src="https://github.com/Montecri/GNSSTimeServer/assets/38574378/15880404-a610-4608-9146-c4bb9b7f2ab2" width=80%></p>
-
-<br>
-
-> [!TIP]
-> **Check also the Dual Display PIR Enabled branch option:**
-> https://github.com/Montecri/GPSTimeServer/tree/Dual-Display
-
----
-
-## ⚠️ Before you build — read these
-
-<p align="center"><img src="https://user-images.githubusercontent.com/38574378/132773469-08fb7b59-2f9d-4641-9665-c8d50d3904bc.png"><b>   ATTENTION   </b><img src="https://user-images.githubusercontent.com/38574378/132773469-08fb7b59-2f9d-4641-9665-c8d50d3904bc.png"></p>
+A GNSS-disciplined PTP grandmaster and stratum-1 NTP server on the ESP32-P4
+(hardware-timestamping Ethernet MAC), with IEEE 1588 default profile, ITU-T
+G.8275.1 / G.8275.2 and IEEE 802.1AS (gPTP / AVB) ports.
 
 > [!CAUTION]
-> Several DS3231 modules being sold today contain a hazardous design flaw in which it supplies a voltage to the battery cradle regardless if it came with a rechargeable battery or not. If it came with a CR2032 battery (non-rechargeable) the consequence is that it will swell, explode, or worse. If it comes with a LIR2032 battery (rechargeable), the module is fed with 5v will generate an unsafe charging voltage for that battery.
+> **This whole project has been vibecoded.** Nearly all of the changes in this
+> fork were written by an AI coding assistant (Anthropic's Claude), steered and
+> tested only loosely on a couple of lab units. Large parts were never
+> reviewed line by line by a human, many features were tested only
+> superficially (or not at all against real third-party equipment), and the
+> security features (logins, SSH, HTTPS, ACLs) have not been audited.
 >
-> There are workarounds for that so you don't need to toss your module away, the most popular being removing a diode and/or resistor.
->
-> There's a long discussion on the thread below about the root cause and possible fixes:
->
-> https://forum.arduino.cc/t/zs-042-ds3231-rtc-module/268862/33
+> **Do not trust it with anything critical.** It is meant for labs, testing and
+> tinkering, not for production timing, telecom/broadcast/finance networks,
+> safety-relevant systems or anything exposed to an untrusted network. Verify
+> its output against a reference you trust before relying on it, and expect
+> bugs.
 
-<p align="center">
-  <img src="https://github.com/user-attachments/assets/d4d64a5c-a8c9-4312-be50-51cba86c3e8f" align="middle"><b>   GNSS BPS NOTICE   </b><img src="https://github.com/user-attachments/assets/2779999e-3e26-4f7d-a5fa-82bd57308ac0" align="middle">
-</p>
+## Origin
 
-> [!IMPORTANT]
-> Please note that the vast majority of GNSS modules come pre-configured for 9600 bps serial communication. While this supposedly is a fit for the GPS communication, it may not be enough for other GNSS networks, which work or may work with faster speeds.
->
-> So, you will find in the code that I favor 115200 for GNSS module bps speed, which is the practical limit and works great if you set your GNSS module to 10Hz as opposed to the default 1Hz updates, for the modules I tested.
->
-> There's a number of applications capable of changing a GNSS module frequency and bps; one I know that works for several module brands is called GnssToolKit3.
+This is a fork of [Montecri/GNSSTimeServer](https://github.com/Montecri/GNSSTimeServer)
+by Cristiano Monteiro, specifically of its PTP grandmaster in
+[`src/PTP/Master`](https://github.com/Montecri/GNSSTimeServer/tree/main/src/PTP/Master)
+(forked at commit `97558d0`, December 2026). The PTP master's code now lives
+in the root of this repository; the original NTP/RDATE server, the PTP slave
+and the hardware resources (case, Fritzing sketches, images) were removed.
+Their history is still in git. The PTP servo, hardware PPS / PHC handling, BMCA, OLED
+screens and web dashboard all go back to the original project; see its
+README and the article
+[An IoT Maker Tale, Part II](https://www.linkedin.com/pulse/iot-maker-tale-part-ii-from-stratum-1-ntprdate-ptpv2-monteiro-ja6ef)
+for the background.
 
----
+## Differences to the original
 
-## 📚 Libraries
+**Hardware and platform**
+- Built for the **Waveshare ESP32-P4-ETH** (original: Guition
+  JC-ESP32P4-M3-DEV); pins are settings, other P4 boards with an IP101 PHY
+  should work but are untested.
+- ESP-IDF **v6.1.1** (original: v5.5.4); OLED driver ported to the new I2C
+  master driver.
+- PTP hardware clock on PLL_F80M (16 ns increment); PPS captured in hardware
+  (GPIO ETM -> timer capture, or MCPWM capture at 160 MHz) instead of in an
+  ISR; retuned servo; Energy-Efficient Ethernet disabled on link-up.
 
+**GNSS**
+- Automatic receiver detection: **u-blox ZED-F9P** (UBX only, TIM-TP qErr
+  sawtooth correction), **Quectel LG290P**, **Allystar TAU1201** (original:
+  TAU1201 only), plain NMEA as fallback; baud rate detection and switching;
+  UART pins configurable. One firmware build for all units.
+- Survey-in, fixed or stored antenna position (reused after restarts),
+  elevation mask, PPS-only-with-fix and other receiver options as settings.
+- Integrity monitoring: antenna status, jamming and spoofing indicators,
+  position plausibility and time-step checks that put the clock into holdover.
+- Position (lat/lon/height, accuracy) on the status page.
+
+**Timing and PTP**
+- **ITU-T G.8275.1** master port (Layer 2, forwardable or non-forwardable
+  multicast), **ITU-T G.8275.2** master port (UDP/IPv4 unicast negotiation)
+  and an **IEEE 802.1AS / gPTP** grandmaster port for AVB/TSN/Milan, next to
+  the original default-profile Layer-2 port.
+- **Stratum-1 NTP server** (UDP 123, IPv4 and IPv6).
+- Calibration offsets (antenna cable, PPS input, PHY TX/RX latency), PPS or
+  square-wave output from the PTP clock on a free pin.
+- Temperature-compensated holdover (drift per degC learned while locked).
+- Cross-check: a passive unit measures the active grandmaster.
+
+**Configuration and management**
+- All configuration as **runtime settings** in NVS (web settings page, CLI,
+  JSON import/export), with automatic rollback of network changes that make
+  the unit unreachable and a factory reset via the boot button.
+- **CLI** on the serial console and over **SSH** (wolfSSH, public-key or
+  password login, post-quantum ML-KEM key exchange), live log over SSH and in
+  the browser.
+- Web UI over **HTTPS** (self-signed certificate made on the unit), optional
+  login for the whole UI, settings always behind the admin login.
+- **OTA updates with automatic rollback** if the new firmware does not come
+  up healthy.
+- Network: static IPv4 or DHCP with fallback, **IPv6** (SLAAC or static),
+  **mDNS**, static routes, client **ACLs** for all unicast IP services.
+- Status page reworked (satellites, offset graph, clients, GNSS receiver,
+  PTP ports), **Prometheus metrics** at `/metrics`, quiet logging by default.
+
+**Removed**: the NTP/RDATE server for ESP8266/ESP32, the PTP slave, the 3D
+printable case and the other hardware resources of the original repository.
+
+## Building and using it
+
+See [BUILDING-WAVESHARE-P4-ETH.md](BUILDING-WAVESHARE-P4-ETH.md) for building,
+flashing, wiring, the admin password and an overview of all features. In
+short:
+
+```sh
+source ~/.espressif/tools/activate_idf_v6.1.1.sh   # ESP-IDF v6.1.1
+echo 'admin:choose-a-password' > password.txt      # factory admin login (gitignored)
+idf.py set-target esp32p4
+idf.py build
+idf.py -p <serial port> flash monitor
 ```
-Libraries:
-  paulstoffregen/Time   @ ^1.6
-  makuna/RTC            @ ^2.3.5
-  mikalhart/TinyGPSPlus @ ^1.0.3
-  olikraus/U8g2         @ ^2.28.8
-  arcao/Syslog          @ ^2.0.0
-```
 
-**Source code based on:**
+Then open `http://<unit>/` for the status page and `/settings` for the
+configuration, or use `ssh admin@<unit>` / the serial console (`help`).
 
-- http://w8bh.net/avr/clock2.pdf
-- https://forum.arduino.cc/t/ntp-time-server/192816
+## License
 
-**Contributions from:**
-
-- @mmarkin
-- @sjthespian
-
----
-
-## 🔌 Wiring & power diagrams
-
-<b>ESP8266 Wiring Diagram:</b>
-
-![sketch_bb-menor](https://user-images.githubusercontent.com/38574378/117375890-66f3f400-aea6-11eb-9389-1b9b0b01f88f.png)
-
-<br/><br/>
-
-<b>ESP32 Wiring Diagram:</b>
-
-![sketch-ESP32-20250308_bb](https://github.com/user-attachments/assets/c7c017e1-8819-4ea1-a017-015768c57292)
-
-<br/><br/>
-
-<b>ESP32 With Ethernet Wiring Diagram:</b>
-
-![sketch-ESP32_With_ETH-20250308_bb](https://github.com/user-attachments/assets/6a487cf6-d06c-4ed9-9749-cc6262106d53)
-
-<br/><br/>
-
-<b>Power Supply Diagram:</b>
-
-![power supply - UPDATED_bb-menor](https://user-images.githubusercontent.com/38574378/231014475-e1dc9185-a66d-4c0c-b681-dbc1ae9cf767.png)
-
----
-
-📰 https://www.linkedin.com/pulse/iot-maker-tale-stratum-1-time-server-built-from-scratch-monteiro/
+The source code is MIT licensed, like the original project (see
+[LICENSE](LICENSE), copyright Cristiano Monteiro, plus the contributors of this
+fork). The firmware links wolfSSL and wolfSSH, which are GPLv3: **firmware
+binaries built from this tree are covered by the GPLv3** when distributed. See
+[THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).

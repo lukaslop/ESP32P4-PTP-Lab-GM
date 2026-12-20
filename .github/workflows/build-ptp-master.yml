@@ -1,4 +1,4 @@
-name: Firmware release (PTP Master - ESP-IDF)
+name: Firmware build / release
 
 on:
   release:
@@ -7,7 +7,7 @@ on:
 
 jobs:
   build:
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.event.release.tag_name, 'ptp-master-v')
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.event.release.tag_name, 'v')
     runs-on: ubuntu-latest
 
     steps:
@@ -18,18 +18,19 @@ jobs:
       - name: Extract build version
         id: ver
         run: |
-          # Strip 'ptp-master-' prefix from tag (e.g. 'ptp-master-v1.0.5' -> 'v1.0.5')
-          # For manual dispatch, this is the branch name (e.g. 'main')
-          VERSION="${GITHUB_REF_NAME#ptp-master-}"
+          # Release tag (e.g. 'v1.1.0'); for manual dispatch the branch name
+          VERSION="${GITHUB_REF_NAME}"
           echo "version=$VERSION" >> $GITHUB_OUTPUT
           echo "Building with version: $VERSION"
 
       - name: ESP-IDF build + merge
         uses: espressif/esp-idf-ci-action@v1
         with:
-          esp_idf_version: v5.5.4
+          esp_idf_version: v6.1.1
           target: esp32p4
-          path: 'src/PTP/Master'
+          path: '.'
+          # no password.txt in CI: the factory admin password is unset and is
+          # set on the settings page at first start
           command: 'idf.py build && idf.py merge-bin -o firmware-merged.bin'
 
       - name: Collect firmware binaries
@@ -37,7 +38,7 @@ jobs:
           V: ${{ steps.ver.outputs.version }}
         run: |
           mkdir -p artifacts
-          BUILD=src/PTP/Master/build
+          BUILD=build
 
           # Merged image — for first-time flashing (offset 0x0)
           cp "$BUILD/firmware-merged.bin" \

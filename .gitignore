@@ -1,0 +1,5 @@
+password.txt
+managed_components/wolfssl__wolfssl/
+managed_components/espressif__mdns/
+build/
+sdkconfig.old
