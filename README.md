@@ -124,8 +124,12 @@ configuration, or use `ssh admin@<unit>` / the serial console (`help`).
 
 ## License
 
-The source code is MIT licensed, like the original project (see
-[LICENSE](LICENSE), copyright Cristiano Monteiro, plus the contributors of this
-fork). The firmware links wolfSSL and wolfSSH, which are GPLv3: **firmware
-binaries built from this tree are covered by the GPLv3** when distributed. See
+The code of this project, the original and everything added in this fork,
+is **MIT licensed** ([LICENSE](LICENSE)). Bundled third-party code keeps its
+own license: wolfSSH and wolfSSL (**GPLv3**), u8g2 (BSD-2-Clause), the u8g2
+ESP-IDF HAL and Espressif components (Apache-2.0).
+
+Because the firmware links wolfSSH and wolfSSL, **firmware binaries are
+distributed under the GPLv3**, including the ones published here. The MIT
+source code stays MIT. Details per directory:
 [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).

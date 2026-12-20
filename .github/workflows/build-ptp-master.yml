@@ -51,6 +51,10 @@ jobs:
           cp build/firmware-merged.bin artifacts/PTP_Master-full.bin
           cp build/PTP_Master.bin artifacts/PTP_Master-ota.bin
           (cd artifacts && sha256sum *.bin > SHA256SUMS)
+          # binaries are GPLv3 (wolfSSL/wolfSSH): ship the license texts along
+          cp LICENSE artifacts/LICENSE-MIT.txt
+          cp components/wolfssh/COPYING artifacts/LICENSE-GPLv3.txt
+          cp THIRD_PARTY_LICENSES.md artifacts/
           ls -la artifacts/
 
       - name: Archive artifacts
