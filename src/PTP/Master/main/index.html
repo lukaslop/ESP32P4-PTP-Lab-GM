@@ -949,14 +949,14 @@ function render(d) {
       " \u00B7 sd " + xc.sd_ns.toFixed(1) + " ns \u00B7 delay " + xc.delay_ns + " ns" :
       (String(d.role || "").toLowerCase().indexOf("master") >= 0 ? "this unit is the active grandmaster" : "no result yet"));
   setCls("v_xcheck", xc ? (Math.abs(xc.mean_ns) > 100 ? "warn" : "ok") : "dim");
-  const gp = d.gptp;
-  if (gp) {
-    setText("v_gptp", !gp.running ? "off" :
-      gp.role + (gp.as_capable ? "" : " \u00B7 " + gp.why) +
-      (gp.link_delay_ns >= 0 ? " \u00B7 link delay " + gp.link_delay_ns + " ns \u00B7 rate " +
-        (gp.neighbor_rate_ratio_ppm >= 0 ? "+" : "") + gp.neighbor_rate_ratio_ppm.toFixed(3) + " ppm" : "") +
-      " \u00B7 " + gp.sync_tx + " Sync");
-    setCls("v_gptp", !gp.running ? "dim" : (gp.as_capable && gp.role === "master" ? "ok" : "warn"));
+  const gpt = d.gptp;
+  if (gpt) {
+    setText("v_gptp", !gpt.running ? "off" :
+      gpt.role + (gpt.as_capable ? "" : " \u00B7 " + gpt.why) +
+      (gpt.link_delay_ns >= 0 ? " \u00B7 link delay " + gpt.link_delay_ns + " ns \u00B7 rate " +
+        (gpt.neighbor_rate_ratio_ppm >= 0 ? "+" : "") + gpt.neighbor_rate_ratio_ppm.toFixed(3) + " ppm" : "") +
+      " \u00B7 " + gpt.sync_tx + " Sync");
+    setCls("v_gptp", !gpt.running ? "dim" : (gpt.as_capable && gpt.role === "master" ? "ok" : "warn"));
   }
   if (d.config && d.config.ptp) {
     setText("v_sync_int", d.config.ptp.sync_interval_ms + " ms");
