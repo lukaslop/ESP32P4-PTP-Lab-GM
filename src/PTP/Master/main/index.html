@@ -432,7 +432,7 @@
 
     <!-- PTP / TIMING -->
     <div class="card col-6">
-      <div class="card-header"><h2>PTP &middot; Timing</h2><span class="badge" id="b_ptp">grandmaster &middot; 2-step</span></div>
+      <div class="card-header"><h2>PTP &middot; Ports &amp; Profiles</h2><span class="badge" id="b_ptp">grandmaster &middot; 2-step</span></div>
       <div class="rows">
         <div class="row"><span class="icon">&#x1F451;</span>
           <span class="label">Role<span class="hint" id="v_role_hint">BMCA result</span></span>
@@ -458,12 +458,25 @@
         <div class="row"><span class="icon">&#x1F465;</span>
           <span class="label">Active slaves<span class="hint">tracked &middot; 30s window</span></span>
           <span class="value purple" id="v_slaves">&mdash;</span></div>
+        <div class="row"><span class="icon">&#x1F517;</span>
+          <span class="label">G.8275.1<span class="hint">Layer 2, ptp.g8275_1</span></span>
+          <span class="value dim" id="v_g1">&mdash;</span></div>
+        <div class="row"><span class="icon">&#x1F310;</span>
+          <span class="label">G.8275.2<span class="hint">UDP unicast, ptp.g8275_2</span></span>
+          <span class="value dim" id="v_g2">&mdash;</span></div>
+        <div class="row"><span class="icon">&#x1F50A;</span>
+          <span class="label">gPTP / AVB<span class="hint">802.1AS</span></span>
+          <span class="value dim" id="v_gptp">&mdash;</span>
+          <div class="row-detail" id="v_gptp_detail" hidden></div></div>
+        <div class="row"><span class="icon">&#x1F501;</span>
+          <span class="label">Cross-check<span class="hint">other grandmaster, ptp.xcheck</span></span>
+          <span class="value dim" id="v_xcheck">&mdash;</span></div>
       </div>
     </div>
 
     <!-- SERVO -->
     <div class="card col-6">
-      <div class="card-header"><h2>Servo &middot; Discipline</h2><span class="badge" id="b_servo">PI &middot; avg window 32</span></div>
+      <div class="card-header"><h2>Clock &middot; Servo &amp; Holdover</h2><span class="badge" id="b_servo">PI &middot; avg window 32</span></div>
       <div class="rows">
         <div class="row"><span class="icon">&#x1F7E2;</span>
           <span class="label">Servo state</span>
@@ -492,22 +505,9 @@
         <div class="row"><span class="icon">&#x2705;</span>
           <span class="label">Post-holdover settled</span>
           <span class="value" id="v_settled">&mdash;</span></div>
-        <div class="row"><span class="icon">&#x1F6F0;&#xFE0F;</span>
-          <span class="label">GNSS last update</span>
-          <span class="value" id="v_gnssage">&mdash;</span></div>
-        <div class="row"><span class="icon">&#x1F4A1;</span>
-          <span class="label">PPS LED<span class="hint" id="v_ppsled_hint">&mdash;</span></span>
-          <span class="value info" id="v_ppsled">&mdash;</span></div>
         <div class="row"><span class="icon">&#x1F321;&#xFE0F;</span>
           <span class="label">Holdover temperature model<span class="hint">holdover.temp_comp</span></span>
           <span class="value dim" id="v_hmodel">&mdash;</span></div>
-        <div class="row"><span class="icon">&#x1F501;</span>
-          <span class="label">Cross-check<span class="hint">other grandmaster, ptp.xcheck</span></span>
-          <span class="value dim" id="v_xcheck">&mdash;</span></div>
-        <div class="row"><span class="icon">&#x1F50A;</span>
-          <span class="label">gPTP / AVB<span class="hint">802.1AS</span></span>
-          <span class="value dim" id="v_gptp">&mdash;</span>
-          <div class="row-detail" id="v_gptp_detail" hidden></div></div>
       </div>
     </div>
 
@@ -542,6 +542,12 @@
         <div class="row"><span class="icon">&#x2705;</span>
           <span class="label">Integrity<span class="hint">gnss.integrity</span></span>
           <span class="value" id="v_gnss_int">&mdash;</span></div>
+        <div class="row"><span class="icon">&#x1F6F0;&#xFE0F;</span>
+          <span class="label">GNSS last update</span>
+          <span class="value" id="v_gnssage">&mdash;</span></div>
+        <div class="row"><span class="icon">&#x1F4A1;</span>
+          <span class="label">PPS LED<span class="hint" id="v_ppsled_hint">&mdash;</span></span>
+          <span class="value info" id="v_ppsled">&mdash;</span></div>
       </div>
     </div>
 
@@ -985,6 +991,17 @@ function render(d) {
       (String(d.role || "").toLowerCase().indexOf("master") >= 0 ? "this unit is the active grandmaster" : "no result yet"));
   setCls("v_xcheck", xc ? (Math.abs(xc.mean_ns) > 100 ? "warn" : "ok") : "dim");
   renderGptp(d.gptp);
+  const g1 = d.g8275_1, g2 = d.g8275_2;
+  if (g1) {
+    setText("v_g1", !g1.running ? "off" : "domain " + g1.domain + " \u00B7 " + g1.dst_mac + " \u00B7 " +
+      g1.peers_active + (g1.peers_active === 1 ? " peer" : " peers") + " \u00B7 " + g1.sync_tx + " Sync");
+    setCls("v_g1", !g1.running ? "dim" : (g1.tx_errors ? "warn" : "ok"));
+  }
+  if (g2) {
+    setText("v_g2", !g2.running ? "off" : "domain " + g2.domain + " \u00B7 " + g2.clients_active +
+      (g2.clients_active === 1 ? " client" : " clients") + " \u00B7 " + g2.grants + " grants");
+    setCls("v_g2", !g2.running ? "dim" : (g2.tx_errors ? "warn" : "ok"));
+  }
   if (d.config && d.config.ptp) {
     setText("v_sync_int", d.config.ptp.sync_interval_ms + " ms");
     setText("v_ann_int",  d.config.ptp.announce_interval_ms + " ms");
