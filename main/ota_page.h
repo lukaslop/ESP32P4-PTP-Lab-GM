@@ -397,7 +397,7 @@ static const char OTA_PAGE_HTML[] =
     "  </div>\n"
     "\n"
     "  <footer>\n"
-    "    <a href=\"https://github.com/lukas2511/GNSSTimeServer\" target=\"_blank\" rel=\"noopener\">github.com/lukas2511/GNSSTimeServer</a>\n"
+    "    <a href=\"https://github.com/lukaslop/ESP32P4-PTP-Lab-GM\" target=\"_blank\" rel=\"noopener\">github.com/lukaslop/ESP32P4-PTP-Lab-GM</a>\n"
     "    <span class=\"sep\">&middot;</span> based on\n"
     "    <a href=\"https://github.com/Montecri/GNSSTimeServer/tree/main/src/PTP/Master\" target=\"_blank\" rel=\"noopener\">Montecri/GNSSTimeServer</a>\n"
     "  </footer>\n"

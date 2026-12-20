@@ -30,13 +30,13 @@ development builds, see the warning above):
 
 | File | Use |
 |---|---|
-| [PTP_Master-full.bin](https://github.com/lukas2511/GNSSTimeServer/releases/download/latest-build/PTP_Master-full.bin) | first flash over USB: `esptool --chip esp32p4 write_flash 0x0 PTP_Master-full.bin` |
-| [PTP_Master-ota.bin](https://github.com/lukas2511/GNSSTimeServer/releases/download/latest-build/PTP_Master-ota.bin) | update of a running unit via the web UI (`/ota`) |
-| [SHA256SUMS](https://github.com/lukas2511/GNSSTimeServer/releases/download/latest-build/SHA256SUMS) | checksums |
+| [PTP_Master-full.bin](https://github.com/lukaslop/ESP32P4-PTP-Lab-GM/releases/download/latest-build/PTP_Master-full.bin) | first flash over USB: `esptool --chip esp32p4 write_flash 0x0 PTP_Master-full.bin` |
+| [PTP_Master-ota.bin](https://github.com/lukaslop/ESP32P4-PTP-Lab-GM/releases/download/latest-build/PTP_Master-ota.bin) | update of a running unit via the web UI (`/ota`) |
+| [SHA256SUMS](https://github.com/lukaslop/ESP32P4-PTP-Lab-GM/releases/download/latest-build/SHA256SUMS) | checksums |
 
-Build details and older versions: [releases](https://github.com/lukas2511/GNSSTimeServer/releases).
+Build details and older versions: [releases](https://github.com/lukaslop/ESP32P4-PTP-Lab-GM/releases).
 Published versions carry the same file names, so
-`https://github.com/lukas2511/GNSSTimeServer/releases/latest/download/PTP_Master-ota.bin`
+`https://github.com/lukaslop/ESP32P4-PTP-Lab-GM/releases/latest/download/PTP_Master-ota.bin`
 always points to the newest release.
 
 These builds have no factory admin password: set one (`auth.password`) on
@@ -153,7 +153,7 @@ Prebuilt firmware: see [Download](#download). To build it yourself you need
 
 ```sh
 source ~/.espressif/tools/activate_idf_v6.1.1.sh   # or wherever your ESP-IDF v6.1.1 lives
-git clone https://github.com/lukas2511/GNSSTimeServer && cd GNSSTimeServer
+git clone https://github.com/lukaslop/ESP32P4-PTP-Lab-GM && cd ESP32P4-PTP-Lab-GM
 echo 'admin:choose-a-password' > password.txt      # optional factory admin login, gitignored
 idf.py set-target esp32p4                          # once, or after deleting build/ and sdkconfig
 idf.py build

@@ -41,7 +41,7 @@
  *  Memory cost: ~6 KB stack for the httpd task plus ~32 KB rodata for the
  *  embedded HTML. Total RAM impact is negligible.
  *
- *  Project: https://github.com/lukas2511/GNSSTimeServer
+ *  Project: https://github.com/lukaslop/ESP32P4-PTP-Lab-GM
  *           (based on https://github.com/Montecri/GNSSTimeServer, src/PTP/Master)
  *  Target : ESP32-P4-Function-EV-Board, ESP-IDF v5.5.4
  * ============================================================================ */

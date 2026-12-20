@@ -45,7 +45,7 @@
  *  in that file). You only need to make sure both files sit next to main.c
  *  and that "app_update" is listed in your REQUIRES.
  *
- *  Project: https://github.com/lukas2511/GNSSTimeServer
+ *  Project: https://github.com/lukaslop/ESP32P4-PTP-Lab-GM
  *           (based on https://github.com/Montecri/GNSSTimeServer, src/PTP/Master)
  * ============================================================================ */
 
