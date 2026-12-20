@@ -49,8 +49,11 @@ if(EXISTS "${OTA_PASSWORD_FILE}")
     endif()
     target_compile_definitions(${COMPONENT_LIB} PRIVATE "OTA_BASIC_AUTH_B64_FROM_FILE=\"${OTA_AUTH_B64}\"")
 else()
-    message(WARNING "${OTA_PASSWORD_FILE} not found: network OTA (/api/ota) is DISABLED in this build. "
-                    "Create it with the OTA password (or user:password) before flashing, or you will need USB to update.")
+    message(WARNING "${OTA_PASSWORD_FILE} not found: this build has no factory admin password. A unit "
+                    "without a stored password starts without a login: set auth.password on /settings or on the "
+                    "serial console ('config set auth.password ...') right after the first start, until then anyone "
+                    "on the network can. Settings, OTA and SSH work once it is set. To bake in a default, create "
+                    "the file with the password (or user:password).")
 endif()
 
 # Extra lwIP hooks (static IPv4 routes, client ACL on IPv4 input): the header
