@@ -131,7 +131,8 @@ static uint16_t gp_peer_port;
 static volatile int64_t gp_peer_ms;             /* last valid exchange, esp_timer ms */
 static uint8_t gp_foreign_gm[8];
 static volatile int64_t gp_foreign_ms;
-static const char *volatile gp_why = "starting";
+static const char *volatile gp_why = "starting";       /* explanation */
+static const char *volatile gp_why_short = "starting"; /* a few words for the status page */
 
 static void gp_header(ptp_header_t *h, uint8_t msg_type, uint16_t len, uint16_t seq, uint16_t flags, int8_t log,
                       uint8_t control)
@@ -309,8 +310,9 @@ static struct
     double delay_f;
 } gp_pd;
 
-static void gp_set_capable(bool c, const char *why)
+static void gp_set_capable(bool c, const char *why_short, const char *why)
 {
+    gp_why_short = why_short;
     gp_why = why;
     if (c == gp_as_capable)
         return;
@@ -323,7 +325,7 @@ static void gp_pdelay_complete(void)
     if (gp_pd.responses > 1)
     {
         atomic_fetch_add(&gp_multi, 1);
-        gp_set_capable(false, "several devices answer Pdelay_Req: not a point-to-point link (a switch "
+        gp_set_capable(false, "several neighbours", "several devices answer Pdelay_Req: not a point-to-point link (a switch "
                               "without 802.1AS in between?)");
         return;
     }
@@ -351,11 +353,11 @@ static void gp_pdelay_complete(void)
     gp_pd.lost = 0;
     int32_t max = CFG_I(PTP_GPTP_DMAX);
     if (gp_link_delay_ns > max || gp_link_delay_ns < -max)
-        gp_set_capable(false, "link delay above ptp.gptp_delay_max_ns");
+        gp_set_capable(false, "link delay too high", "the measured link delay is above ptp.gptp_delay_max_ns");
     else if (!gp_pd.nrr_n)
-        gp_set_capable(false, "measuring the neighbour rate ratio");
+        gp_set_capable(false, "measuring", "measuring the neighbour rate ratio (a few seconds)");
     else
-        gp_set_capable(true, "ok");
+        gp_set_capable(true, "ok", "ok");
 }
 
 static void gp_pdelay_job(const gp_job_t *j)
@@ -399,9 +401,14 @@ static void gp_send_pdelay_req(void)
         atomic_fetch_add(&gp_lost, 1);
         if (++gp_pd.lost > GP_ALLOWED_LOST)
         {
-            gp_set_capable(false, gp_peer_ms ? "the neighbour stopped answering Pdelay_Req"
-                                             : "no Pdelay_Resp: the neighbour does not run 802.1AS (an ordinary "
-                                               "switch drops these frames)");
+            if (gp_peer_ms)
+                gp_set_capable(false, "neighbour stopped answering",
+                               "the neighbour stopped answering Pdelay_Req (peer delay requests)");
+            else
+                gp_set_capable(false, "no 802.1AS neighbour",
+                               "no answer to Pdelay_Req (peer delay requests): the device on the other end of the "
+                               "cable does not run 802.1AS. gPTP works hop by hop, so it needs an AVB/TSN switch "
+                               "or a directly connected AVB device; ordinary switches drop these frames.");
             gp_link_delay_ns = -1;
             gp_pd.delay_valid = false;
             gp_pd.prev_t3 = 0;
@@ -575,7 +582,7 @@ static void gp_task(void *arg)
         bool up = atomic_load(&g_link_up);
         if (!up)
         {
-            gp_set_capable(false, "link down");
+            gp_set_capable(false, "link down", "Ethernet link down");
             gp_pd.active = false;
             gp_pd.prev_t3 = 0;
             gp_pd.nrr_n = 0;

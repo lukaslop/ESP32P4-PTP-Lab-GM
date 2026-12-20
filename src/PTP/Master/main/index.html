@@ -85,6 +85,11 @@
   .row { display:grid; grid-template-columns:28px 1fr auto; align-items:center; gap:12px;
          padding:9px 4px; border-bottom:1px solid transparent; transition:background 0.15s ease; }
   .row:hover { background:rgba(255,255,255,0.015); }
+  .row .row-detail { grid-column:2 / -1; font-size:12px; line-height:1.45; color:var(--text-dim);
+                     text-align:left; padding:2px 0 2px; }
+  .info-btn { cursor:pointer; color:var(--text-mute); margin-left:6px; font-family:var(--sans, inherit);
+              border:0; background:none; padding:0; font-size:13px; }
+  .info-btn:hover, .info-btn[aria-expanded="true"] { color:var(--text); }
   .row + .row { border-top:1px solid var(--line-soft); }
   .row .icon { font-family:var(--emoji); font-size:18px; line-height:1;
                text-align:center; width:28px; display:inline-flex;
@@ -500,8 +505,9 @@
           <span class="label">Cross-check<span class="hint">other grandmaster, ptp.xcheck</span></span>
           <span class="value dim" id="v_xcheck">&mdash;</span></div>
         <div class="row"><span class="icon">&#x1F50A;</span>
-          <span class="label">gPTP / AVB<span class="hint">IEEE 802.1AS, ptp.gptp</span></span>
-          <span class="value dim" id="v_gptp">&mdash;</span></div>
+          <span class="label">gPTP / AVB<span class="hint">802.1AS</span></span>
+          <span class="value dim" id="v_gptp">&mdash;</span>
+          <div class="row-detail" id="v_gptp_detail" hidden></div></div>
       </div>
     </div>
 
@@ -591,6 +597,35 @@ const fmtKB = (b) => (b/1024).toFixed(0) + " KB";
 
 /* GNSS receiver card: gnss_module + gnss_integrity from /api/status */
 function setCls(id, cls) { const e = $(id); if (e) e.className = "value" + (cls ? " " + cls : ""); }
+/* gPTP row: short state; the explanation behind the (i) (hover: tooltip,
+ * click: unfolds below the row). */
+function renderGptp(g) {
+  const v = $("v_gptp"), det = $("v_gptp_detail");
+  if (!v || !g) return;
+  let short, long = "";
+  if (!g.running) short = "off (ptp.gptp)";
+  else if (!g.as_capable) { short = "inactive \u00B7 " + g.why_short; long = g.why; }
+  else if (g.role.indexOf("passive") === 0) {
+    short = "passive \u00B7 better grandmaster";
+    long = "Another clock with a better dataset (priority1, clock class, ...) announces on this link; this port stays quiet until its Announces stop.";
+  } else short = "master \u00B7 " + g.sync_tx + " Sync";
+  if (g.running && g.link_delay_ns >= 0)
+    short += " \u00B7 link " + g.link_delay_ns + " ns";
+  if (g.running && g.link_delay_ns >= 0)
+    long += (long ? " " : "") + "Neighbour " + g.peer + ", link delay " + g.link_delay_ns + " ns, rate ratio " +
+            (g.neighbor_rate_ratio_ppm >= 0 ? "+" : "") + g.neighbor_rate_ratio_ppm.toFixed(3) + " ppm.";
+  v.textContent = short;
+  if (long) {
+    const b = document.createElement("button");
+    b.className = "info-btn"; b.type = "button"; b.textContent = "\u24D8"; b.title = long;
+    b.setAttribute("aria-expanded", det && !det.hidden ? "true" : "false");
+    b.onclick = () => { if (!det) return; det.hidden = !det.hidden; b.setAttribute("aria-expanded", det.hidden ? "false" : "true"); };
+    v.appendChild(b);
+  }
+  if (det) { det.textContent = long; if (!long) det.hidden = true; }
+  setCls("v_gptp", !g.running ? "dim" : (g.as_capable && g.role === "master" ? "ok" : "warn"));
+}
+
 function renderGnssModule(m, g) {
   if (!m) return;
   const st = m.state || "?";
@@ -949,15 +984,7 @@ function render(d) {
       " \u00B7 sd " + xc.sd_ns.toFixed(1) + " ns \u00B7 delay " + xc.delay_ns + " ns" :
       (String(d.role || "").toLowerCase().indexOf("master") >= 0 ? "this unit is the active grandmaster" : "no result yet"));
   setCls("v_xcheck", xc ? (Math.abs(xc.mean_ns) > 100 ? "warn" : "ok") : "dim");
-  const gpt = d.gptp;
-  if (gpt) {
-    setText("v_gptp", !gpt.running ? "off" :
-      gpt.role + (gpt.as_capable ? "" : " \u00B7 " + gpt.why) +
-      (gpt.link_delay_ns >= 0 ? " \u00B7 link delay " + gpt.link_delay_ns + " ns \u00B7 rate " +
-        (gpt.neighbor_rate_ratio_ppm >= 0 ? "+" : "") + gpt.neighbor_rate_ratio_ppm.toFixed(3) + " ppm" : "") +
-      " \u00B7 " + gpt.sync_tx + " Sync");
-    setCls("v_gptp", !gpt.running ? "dim" : (gpt.as_capable && gpt.role === "master" ? "ok" : "warn"));
-  }
+  renderGptp(d.gptp);
   if (d.config && d.config.ptp) {
     setText("v_sync_int", d.config.ptp.sync_interval_ms + " ms");
     setText("v_ann_int",  d.config.ptp.announce_interval_ms + " ms");

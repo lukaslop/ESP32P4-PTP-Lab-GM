@@ -676,12 +676,12 @@ static esp_err_t status_handler(httpd_req_t *req)
     {
         int64_t nowms = esp_timer_get_time() / 1000;
         off = web_append(buf, BUF_SZ, off,
-            "\"gptp\":{\"running\":%s,\"as_capable\":%s,\"role\":\"%s\",\"why\":\"%s\",\"link_delay_ns\":%ld,"
+            "\"gptp\":{\"running\":%s,\"as_capable\":%s,\"role\":\"%s\",\"why_short\":\"%s\",\"why\":\"%s\",\"link_delay_ns\":%ld,"
             "\"neighbor_rate_ratio_ppm\":%.3f,\"peer\":\"%02x%02x%02x.%02x%02x.%02x%02x%02x-%u\",\"peer_age_s\":%lld,"
             "\"sync_tx\":%" PRIu32 ",\"announce_tx\":%" PRIu32 ",\"pdelay_req_tx\":%" PRIu32 ",\"pdelay_resp_rx\":%" PRIu32
             ",\"pdelay_req_rx\":%" PRIu32 ",\"pdelay_resp_tx\":%" PRIu32 ",\"lost\":%" PRIu32 ",\"multi\":%" PRIu32
             ",\"no_ts\":%" PRIu32 ",\"tx_errors\":%" PRIu32 ",\"announce_rx\":%" PRIu32 "},",
-            gp_running ? "true" : "false", gp_as_capable ? "true" : "false", gp_role_name(), gp_why,
+            gp_running ? "true" : "false", gp_as_capable ? "true" : "false", gp_role_name(), gp_why_short, gp_why,
             (long)gp_link_delay_ns, (gp_nrr - 1.0) * 1e6, gp_peer_id[0], gp_peer_id[1], gp_peer_id[2],
             gp_peer_id[3], gp_peer_id[4], gp_peer_id[5], gp_peer_id[6], gp_peer_id[7], (unsigned)gp_peer_port,
             gp_peer_ms ? (long long)((nowms - gp_peer_ms) / 1000) : -1LL, atomic_load(&gp_sync_tx),
