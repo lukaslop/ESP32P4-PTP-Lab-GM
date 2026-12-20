@@ -4,6 +4,11 @@ A GNSS-disciplined PTP grandmaster and stratum-1 NTP server on the ESP32-P4
 (hardware-timestamping Ethernet MAC), with IEEE 1588 default profile, ITU-T
 G.8275.1 / G.8275.2 and IEEE 802.1AS (gPTP / AVB) ports.
 
+It started as a fork of the PTP grandmaster in
+[Montecri/GNSSTimeServer](https://github.com/Montecri/GNSSTimeServer) with
+two goals: **ITU-T G.8275.1 support** and **tighter timing**. Things escalated
+a bit from there, see [Origin](#origin-and-how-this-escalated).
+
 > [!CAUTION]
 > **This whole project has been vibecoded.** Nearly all of the changes in this
 > fork were written by an AI coding assistant (Anthropic's Claude), steered and
@@ -38,69 +43,81 @@ These builds have no factory admin password: set one (`auth.password`) on
 `/settings` or on the serial console right after the first start. Until then,
 anyone on the network can.
 
-## Origin
+## Origin and how this escalated
 
 This is a fork of [Montecri/GNSSTimeServer](https://github.com/Montecri/GNSSTimeServer)
 by Cristiano Monteiro, specifically of its PTP grandmaster in
 [`src/PTP/Master`](https://github.com/Montecri/GNSSTimeServer/tree/main/src/PTP/Master)
-(forked at commit `97558d0`, December 2026). The PTP master's code now lives
-in the root of this repository; the original NTP/RDATE server, the PTP slave
-and the hardware resources (case, Fritzing sketches, images) were removed.
-Their history is still in git. The PTP servo, hardware PPS / PHC handling, BMCA, OLED
-screens and web dashboard all go back to the original project; see its
-README and the article
+(forked at commit `97558d0`, December 2026). The PTP servo, hardware PPS / PHC
+handling, BMCA, OLED screens and web dashboard all go back to the original
+project; see its README and the article
 [An IoT Maker Tale, Part II](https://www.linkedin.com/pulse/iot-maker-tale-part-ii-from-stratum-1-ntprdate-ptpv2-monteiro-ja6ef)
 for the background.
 
+**The plan** was small: feed a network of ITU-T **G.8275.1** boundary clocks
+(the telecom profile, here MikroTik CRS switches) from an inexpensive GNSS
+grandmaster, and squeeze the **timing** as far as the hardware allows. That
+meant the G.8275.1 port itself, and then everything between the PPS edge and
+the wire: PPS capture in hardware instead of an interrupt (and later with a
+160 MHz timer), a PTP hardware clock with a finer 16 ns step, a retuned
+servo, and better receivers: the u-blox ZED-F9P with its sawtooth (qErr)
+correction and the Quectel LG290P, next to the original Allystar TAU1201.
+
+**Then it escalated.** Once two units with different receivers existed, they
+needed a way to be configured without rebuilding the firmware; settings need
+a login, a login wants SSH, SSH wants keys and post-quantum key exchange, and
+before long there were G.8275.2 and gPTP ports, an NTP server, HTTPS, IPv6,
+mDNS, ACLs, static routes, OTA with rollback, GNSS spoofing detection, a
+temperature model for holdover and Prometheus metrics. All of it written with
+an AI assistant in a few weeks, which is what the warning above is about.
+
+The PTP master's code now lives in the root of this repository; the original
+NTP/RDATE server, the PTP slave and the hardware resources (case, Fritzing
+sketches, images) were removed. Their history is still in git.
+
 ## Differences to the original
 
-**Hardware and platform**
+**The original goals: G.8275.1 and tighter timing**
+- **ITU-T G.8275.1** master port (Layer 2, forwardable or non-forwardable
+  multicast, 16 Sync/s), next to the original default-profile Layer-2 port.
+- PPS captured in hardware (GPIO ETM -> timer capture, or MCPWM capture at
+  160 MHz) instead of in an interrupt; PTP hardware clock on PLL_F80M with a
+  16 ns increment; retuned servo; Energy-Efficient Ethernet disabled on
+  link-up.
+- Timing receivers besides the TAU1201: **u-blox ZED-F9P** (UBX only, TIM-TP
+  qErr sawtooth correction) and **Quectel LG290P**.
+- Calibration offsets (antenna cable, PPS input, PHY TX/RX latency) and a PPS
+  or square-wave output from the PTP clock for measurements.
+
+**Platform**
 - Built for the **Waveshare ESP32-P4-ETH** (original: Guition
   JC-ESP32P4-M3-DEV); pins are settings, other P4 boards with an IP101 PHY
   should work but are untested.
 - ESP-IDF **v6.1.1** (original: v5.5.4); OLED driver ported to the new I2C
   master driver.
-- PTP hardware clock on PLL_F80M (16 ns increment); PPS captured in hardware
-  (GPIO ETM -> timer capture, or MCPWM capture at 160 MHz) instead of in an
-  ISR; retuned servo; Energy-Efficient Ethernet disabled on link-up.
 
-**GNSS**
-- Automatic receiver detection: **u-blox ZED-F9P** (UBX only, TIM-TP qErr
-  sawtooth correction), **Quectel LG290P**, **Allystar TAU1201** (original:
-  TAU1201 only), plain NMEA as fallback; baud rate detection and switching;
-  UART pins configurable. One firmware build for all units.
-- Survey-in, fixed or stored antenna position (reused after restarts),
-  elevation mask, PPS-only-with-fix and other receiver options as settings.
-- Integrity monitoring: antenna status, jamming and spoofing indicators,
-  position plausibility and time-step checks that put the clock into holdover.
-- Position (lat/lon/height, accuracy) on the status page.
-
-**Timing and PTP**
-- **ITU-T G.8275.1** master port (Layer 2, forwardable or non-forwardable
-  multicast), **ITU-T G.8275.2** master port (UDP/IPv4 unicast negotiation)
-  and an **IEEE 802.1AS / gPTP** grandmaster port for AVB/TSN/Milan, next to
-  the original default-profile Layer-2 port.
-- **Stratum-1 NTP server** (UDP 123, IPv4 and IPv6).
-- Calibration offsets (antenna cable, PPS input, PHY TX/RX latency), PPS or
-  square-wave output from the PTP clock on a free pin.
+**The escalation**
+- More PTP: **ITU-T G.8275.2** (UDP/IPv4 unicast negotiation) and **IEEE
+  802.1AS / gPTP** for AVB/TSN/Milan; cross-check of another grandmaster.
+- A **stratum-1 NTP server** (UDP 123, IPv4 and IPv6).
+- GNSS: automatic receiver detection with baud rate detection (one firmware
+  for all units), stored survey position, integrity monitoring (antenna,
+  jamming, spoofing, position and time-step checks that put the clock into
+  holdover), position on the status page.
 - Temperature-compensated holdover (drift per degC learned while locked).
-- Cross-check: a passive unit measures the active grandmaster.
-
-**Configuration and management**
-- All configuration as **runtime settings** in NVS (web settings page, CLI,
-  JSON import/export), with automatic rollback of network changes that make
-  the unit unreachable and a factory reset via the boot button.
-- **CLI** on the serial console and over **SSH** (wolfSSH, public-key or
-  password login, post-quantum ML-KEM key exchange), live log over SSH and in
-  the browser.
-- Web UI over **HTTPS** (self-signed certificate made on the unit), optional
-  login for the whole UI, settings always behind the admin login.
-- **OTA updates with automatic rollback** if the new firmware does not come
-  up healthy.
+- All configuration as **runtime settings** (web settings page, CLI, JSON
+  import/export), rollback of network changes that make the unit unreachable,
+  factory reset with the screen button.
+- **CLI** on the serial console and over **SSH** (wolfSSH, public keys,
+  post-quantum ML-KEM key exchange), live log over SSH and in the browser.
+- **HTTPS** (self-signed certificate made on the unit), optional login for the
+  whole web UI, settings always behind the admin login.
+- **OTA updates with automatic rollback** if the new firmware does not come up
+  healthy.
 - Network: static IPv4 or DHCP with fallback, **IPv6** (SLAAC or static),
   **mDNS**, static routes, client **ACLs** for all unicast IP services.
-- Status page reworked (satellites, offset graph, clients, GNSS receiver,
-  PTP ports), **Prometheus metrics** at `/metrics`, quiet logging by default.
+- Reworked status page, **Prometheus metrics** at `/metrics`, quiet logging by
+  default.
 
 **Removed**: the NTP/RDATE server for ESP8266/ESP32, the PTP slave, the 3D
 printable case and the other hardware resources of the original repository.
